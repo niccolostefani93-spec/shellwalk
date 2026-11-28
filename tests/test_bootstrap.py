@@ -175,7 +175,7 @@ def test_setup_tunnel_question_sets_tunnel_mode(auth_dir, monkeypatch):
     from server import wizard
     monkeypatch.setattr(wizard, "systemd_present", lambda: False)
     monkeypatch.setattr(wizard, "save_settings", lambda patch: patch)
-    monkeypatch.setattr(wizard, "port_in_use", lambda port: False)
+    monkeypatch.setattr(wizard, "port_in_use", lambda *a: False)
     base = ["--local", "--port", "8095", "--no-autostart", "--yes"]
     assert wizard.setup([*base, "--tunnel"]) == 0 and auth.tunnel_mode()
     assert wizard.setup([*base, "--no-tunnel"]) == 0 and not auth.tunnel_mode()
@@ -194,3 +194,70 @@ def test_local_token_not_printed_without_a_terminal(auth_dir, capsys):
     out = capsys.readouterr().out
     assert auth.local_token() and auth.local_token() not in out
     assert "./shellwalk link" in out
+
+
+def _quiet_wizard(monkeypatch, saved):
+    from server import wizard
+    monkeypatch.setattr(wizard, "systemd_present", lambda: False)
+    monkeypatch.setattr(wizard, "save_settings", saved.update)
+    monkeypatch.setattr(wizard, "port_in_use", lambda *a: False)
+    monkeypatch.setattr(wizard, "server_reason", lambda: None)
+    monkeypatch.setattr(wizard, "other_login_users", lambda: [])
+    return wizard
+
+
+def test_setup_tailscale_binds_the_tailnet_address(auth_dir, monkeypatch):
+    saved = {}
+    wizard = _quiet_wizard(monkeypatch, saved)
+    monkeypatch.setattr(wizard, "tailscale_address", lambda: "100.101.102.103")
+    monkeypatch.setattr(wizard, "tailscale_name", lambda: "vps.tail1234.ts.net")
+    base = ["--tailscale", "--port", "8095", "--no-autostart", "--no-tunnel", "--yes"]
+    assert wizard.setup(base) == 0
+    assert saved["bind_host"] == "100.101.102.103"
+    assert auth.bootstrap_active()              # first sign-in from the tailnet
+    assert wizard._current_mode({"bind_host": "100.101.102.103"}) == "tailscale"
+
+
+def test_setup_tailscale_without_tailscale_changes_nothing(auth_dir, monkeypatch):
+    saved = {}
+    wizard = _quiet_wizard(monkeypatch, saved)
+    monkeypatch.setattr(wizard, "tailscale_address", lambda: None)
+    assert wizard.setup(["--tailscale", "--no-autostart", "--yes"]) == 1
+    assert saved == {} and not auth.bootstrap_active()
+
+
+def test_setup_local_prints_the_ssh_tunnel(auth_dir, monkeypatch, capsys):
+    saved = {}
+    wizard = _quiet_wizard(monkeypatch, saved)
+    monkeypatch.setattr(wizard, "default_route_address", lambda: "203.0.113.7")
+    assert wizard.setup(["--local", "--port", "8095", "--no-autostart",
+                         "--no-tunnel", "--yes"]) == 0
+    out = capsys.readouterr().out
+    assert saved["bind_host"] == "127.0.0.1"
+    assert "ssh -N -L 8095:127.0.0.1:8095" in out and "@203.0.113.7" in out
+    assert "LocalForward 8095 127.0.0.1:8095" in out
+
+
+def test_setup_refuses_root(auth_dir, monkeypatch):
+    saved = {}
+    wizard = _quiet_wizard(monkeypatch, saved)
+    monkeypatch.setattr(wizard.os, "geteuid", lambda: 0)
+    assert wizard.setup(["--local", "--yes"]) == 2 and saved == {}
+    assert wizard.setup(["--local", "--no-autostart", "--yes", "--allow-root"]) == 0
+    assert saved["bind_host"] == "127.0.0.1"
+
+
+def test_public_address_detection():
+    from server import wizard
+    assert wizard.is_public("203.0.113.7") is False      # TEST-NET, not global
+    assert wizard.is_public("8.8.8.8")
+    for address in ("192.168.1.5", "10.0.0.2", "100.101.102.103", "127.0.0.1", None):
+        assert not wizard.is_public(address)
+    assert wizard.is_tailnet("100.64.0.1") and not wizard.is_tailnet("100.200.0.1")
+
+
+def test_wait_for_address():
+    import run
+    assert run.address_is_here("127.0.0.1") and run.address_is_here("0.0.0.0")
+    assert not run.address_is_here("192.0.2.123")        # TEST-NET, not ours
+    assert run.wait_for_address("192.0.2.123", seconds=0) is False

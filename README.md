@@ -123,7 +123,8 @@ bash setup.sh
 `setup.sh` builds the virtualenv (upgrading pip *inside it* first, then checking
 that every dependency really imports) and starts a short guided setup (three questions, plus one about tunnels):
 
-1. **Who can open it:** only this machine, or every device on your local network.
+1. **Who can open it:** only this machine (from elsewhere: an SSH tunnel), every
+   device on your local network, or only your Tailscale network.
 2. **Port:** 8022 unless you pick another.
 3. **Start at boot:** installs a systemd *user* service, no sudo needed.
 
@@ -149,6 +150,36 @@ Afterwards:
 These run in a shell on the machine itself (at the keyboard, over SSH, or in a
 Shellwalk terminal you are already signed in to). Nothing on the web side can
 trigger them: being able to run them already means having that user's access.
+
+### On a VPS
+
+> **Untested.** Nobody has used Shellwalk to manage a VPS yet, the author
+> included: it was written for, and only tried on, a machine at home. What
+> follows is how it is meant to work. If you try it, please say how it went
+> in an issue, whether it worked or not.
+
+Setup notices when the machine has a public address (or runs on a known cloud)
+and steers you away from "local network", which there would mean the whole
+internet in plain HTTP. Two ways that open no new port:
+
+- **SSH tunnel** (choice 1, the default there). On your own computer:
+
+  ```bash
+  ssh -N -L 8022:127.0.0.1:8022 you@your-vps
+  ```
+
+  then open `http://localhost:8022`. No Shellwalk password: SSH has already
+  checked who you are. Setup prints the exact command and a `~/.ssh/config`
+  block, so afterwards `ssh shellwalk` is enough.
+- **Tailscale** (choice 3, or `./shellwalk setup --tailscale`). Shellwalk listens
+  only on the VPS's tailnet address. From any device with Tailscale on, open
+  `http://your-vps:8022` and sign in with a password. The easiest way from a
+  phone.
+
+Run setup as an ordinary user, not root: it refuses, because every shell runs
+as the user that set it up, and anything on the machine that reaches `127.0.0.1`
+would get a root shell. In a container with only root, `--allow-root` overrides
+it.
 
 The fourth setup question asks whether you will reach Shellwalk from the
 internet through a tunnel or reverse proxy. Such a tunnel connects from
@@ -358,9 +389,9 @@ format and how to add your own actions, is in [docs/HANDBOOK.md](docs/HANDBOOK.m
 What comes next, roughly in this order. Ideas and help are welcome: open an
 issue to discuss any of them before you start.
 
-1. **Guided remote access.** Reaching your machine from outside your home
-   network is the hardest part today: you set up the tunnel yourself. Setup will
-   walk you through Tailscale or a Cloudflare tunnel, step by step.
+1. **Guided remote access.** Setup already covers an SSH tunnel and Tailscale
+   (see [On a VPS](#on-a-vps)). Next: a Cloudflare tunnel, and HTTPS with your own
+   domain through Caddy, step by step.
 2. **HTTPS on the local network.** Over plain LAN HTTP the password and the
    session cookie cross the network in clear. Shellwalk will serve HTTPS on its
    own, so the LAN is as safe as the tunnel.

@@ -38,11 +38,13 @@ They are a contract on disk, not shared code.
 from __future__ import annotations
 
 import argparse
+import errno
 import json
 import os
 import py_compile
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import time
@@ -387,6 +389,14 @@ def ensure_port_free(host: str, port: int) -> bool:
 
 # --- Exposure warning --------------------------------------------------------
 
+def _is_tailnet(host: str) -> bool:
+    import ipaddress
+    try:
+        return ipaddress.ip_address(host) in ipaddress.ip_network("100.64.0.0/10")
+    except ValueError:
+        return False
+
+
 def warn_about_exposure(host: str) -> None:
     """Say plainly what protects the app at this bind address.
 
@@ -404,12 +414,13 @@ def warn_about_exposure(host: str) -> None:
     except (OSError, json.JSONDecodeError):
         auth_state = {}
     password_set = bool(auth_state.get("password_hash"))
+    network = "your Tailscale network" if _is_tailnet(host) else "your LAN"
     lan_open = bool(auth_state.get("lan_open"))
 
     if lan_open:
         print(
             f"\n{RED}  Heads up{OFF}\n"
-            f"{DIM}  Binding to {host} puts this on your LAN, and \u201cAllow the "
+            f"{DIM}  Binding to {host} puts this on {network}, and \u201cAllow the "
             "LAN with no password\u201d is\n"
             "  switched on in Settings \u203a Access. Anyone on your network "
             f"gets a shell here, no password asked.{OFF}\n"
@@ -680,6 +691,38 @@ def effective_host(requested: str) -> str:
     return "127.0.0.1"
 
 
+def address_is_here(host: str) -> bool:
+    """This machine has the address now. A Tailscale address appears only
+    once tailscaled is up, which at boot can be after this service starts."""
+    if host in LOOPBACK_HOSTS or host in ("0.0.0.0", "::"):
+        return True
+    family = socket.AF_INET6 if ":" in host else socket.AF_INET
+    try:
+        with socket.socket(family, socket.SOCK_STREAM) as sock:
+            sock.bind((host, 0))
+        return True
+    except OSError as error:
+        return error.errno != errno.EADDRNOTAVAIL
+
+
+def wait_for_address(host: str, seconds: float = 120) -> bool:
+    """Wait for the bind address to exist instead of failing at once: a
+    systemd *user* unit cannot order itself after tailscaled, a system one."""
+    if address_is_here(host):
+        return True
+    print(f"{DIM}  Waiting for this machine to have the address {host} "
+          f"(Tailscale still starting?)...{OFF}", flush=True)
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        time.sleep(1)
+        if address_is_here(host):
+            return True
+    print(f"{RED}  {host} is not an address of this machine. If it was the Tailscale "
+          f"one, check `tailscale ip -4`\n  and run ./shellwalk setup again.{OFF}",
+          flush=True)
+    return False
+
+
 def resolve_port(cli_port: int | None) -> int:
     if cli_port is not None:
         return cli_port
@@ -764,6 +807,8 @@ def main() -> int:
         return 1
 
     startup_host = resolve_host(args.host)
+    if not wait_for_address(startup_host):
+        return 1
     if not ensure_port_free(startup_host, args.port):
         return 1
     record_self()
@@ -782,6 +827,10 @@ def main() -> int:
 
 def _start(args: argparse.Namespace, argv: list[str]) -> int:
     host = resolve_host(args.host)
+    if hasattr(os, "geteuid") and os.geteuid() == 0:
+        print(f"\n{RED}  Running as root:{OFF}{DIM} every shell Shellwalk opens is a root "
+              f"shell, and a stolen\n  password is the whole machine. Run it as an "
+              f"ordinary user.{OFF}\n", flush=True)
     warn_about_exposure(host)
     location = (f"http://127.0.0.1:{args.port}" if host in LOOPBACK_HOSTS
                 else f"http://{host}:{args.port}")

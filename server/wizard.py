@@ -1,9 +1,13 @@
 """Guided setup in the terminal: `./shellwalk setup`, `reset-auth`, `status`.
 
 Runs over SSH on a headless box: three questions, then it prints where to
-open Shellwalk and, when the LAN was chosen and no password exists yet, a
-short-lived setup password for the first sign-in from another device (see
-server/auth.py's bootstrap section).
+open Shellwalk and, when the LAN or Tailscale was chosen and no password
+exists yet, a short-lived setup password for the first sign-in from another
+device (see server/auth.py's bootstrap section).
+
+On a server with a public address (a VPS) "the local network" is the whole
+internet, in plain HTTP. Setup notices, proposes the two ways that expose
+nothing new instead: an SSH tunnel to loopback, or the Tailscale address.
 
 Nothing here weakens an install that is already configured: an existing LAN
 password is never replaced or shown, and no setup password is issued while
@@ -16,7 +20,9 @@ from __future__ import annotations
 
 import argparse
 import ipaddress
+import json
 import os
+import pwd
 import shutil
 import socket
 import subprocess
@@ -37,6 +43,7 @@ OFF = "\033[0m"
 SERVICE_NAME = "shellwalk.service"
 LOOPBACK = "127.0.0.1"
 LAN = "0.0.0.0"
+TAILNET = ipaddress.ip_network("100.64.0.0/10")     # Tailscale's addresses
 
 
 def say(text: str = "", colour: str = "") -> None:
@@ -123,10 +130,106 @@ def lan_addresses() -> list[str]:
     return result
 
 
-def port_in_use(port: int) -> bool:
+def port_in_use(port: int, host: str = LOOPBACK) -> bool:
+    probe = LOOPBACK if host in (LAN, "::", "localhost") else host
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         sock.settimeout(0.5)
-        return sock.connect_ex((LOOPBACK, port)) == 0
+        return sock.connect_ex((probe, port)) == 0
+
+
+def default_route_address() -> str | None:
+    """This machine's address on the default route. Nothing is sent."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+            probe.connect(("192.0.2.1", 9))          # TEST-NET
+            return probe.getsockname()[0]
+    except OSError:
+        return None
+
+
+def is_public(text: str | None) -> bool:
+    try:
+        return bool(text) and ipaddress.ip_address(text).is_global
+    except ValueError:
+        return False
+
+
+# Substrings of /sys/class/dmi/id/{sys_vendor,product_name} on the common
+# clouds. A cloud server can sit behind 1:1 NAT with a private address on
+# its interface, so the address alone does not always tell.
+CLOUD_VENDORS = ("amazon ec2", "google compute engine", "digitalocean", "hetzner",
+                 "linode", "akamai", "vultr", "ovh", "scaleway", "oraclecloud",
+                 "alibaba cloud", "upcloud", "openstack")
+
+
+def cloud_vendor() -> str | None:
+    for name in ("sys_vendor", "product_name"):
+        try:
+            text = Path(f"/sys/class/dmi/id/{name}").read_text().strip()
+        except OSError:
+            continue
+        if any(vendor in text.lower() for vendor in CLOUD_VENDORS):
+            return text
+    return None
+
+
+def server_reason() -> str | None:
+    """Why this looks like a server on the internet (a VPS), or None."""
+    address = default_route_address()
+    if is_public(address):
+        return f"its address, {address}, is a public internet address"
+    vendor = cloud_vendor()
+    if vendor:
+        return f"it runs on {vendor}"
+    return None
+
+
+def tailscale_address() -> str | None:
+    """This machine's Tailscale IPv4 address, while Tailscale is up."""
+    if not shutil.which("tailscale"):
+        return None
+    try:
+        out = subprocess.run(["tailscale", "ip", "-4"], capture_output=True,
+                             text=True, timeout=5).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    for line in out.split():
+        try:
+            if ipaddress.ip_address(line) in TAILNET:
+                return line
+        except ValueError:
+            continue
+    return None
+
+
+def tailscale_name() -> str | None:
+    """The MagicDNS name (vps.tail1234.ts.net), when MagicDNS gives one."""
+    try:
+        out = subprocess.run(["tailscale", "status", "--self", "--json"],
+                             capture_output=True, text=True, timeout=5).stdout
+        name = json.loads(out).get("Self", {}).get("DNSName", "")
+    except (OSError, subprocess.SubprocessError, ValueError, AttributeError):
+        return None
+    return name.rstrip(".") or None
+
+
+def is_tailnet(host: str) -> bool:
+    try:
+        return ipaddress.ip_address(host) in TAILNET
+    except ValueError:
+        return False
+
+
+def other_login_users() -> list[str]:
+    """Other accounts here that can log in. Any of them can connect to
+    127.0.0.1 too, and with tunnel mode off loopback is trusted."""
+    me = os.getuid()
+    names = []
+    for entry in pwd.getpwall():
+        if (entry.pw_uid >= 1000 and entry.pw_uid != 65534 and entry.pw_uid != me
+                and not entry.pw_shell.endswith(("nologin", "false", "sync"))):
+            names.append(entry.pw_name)
+    return names
 
 
 # ---------------------------------------------------------------- autostart
@@ -263,8 +366,11 @@ def _arguments(argv: list[str]) -> argparse.Namespace:
         prog="shellwalk setup",
         description="Guided setup. With no options it asks; options answer for it.")
     where = parser.add_mutually_exclusive_group()
-    where.add_argument("--local", action="store_true", help="only this machine")
+    where.add_argument("--local", action="store_true",
+                       help="only this machine (from elsewhere: an SSH tunnel)")
     where.add_argument("--lan", action="store_true", help="every device on the local network")
+    where.add_argument("--tailscale", action="store_true",
+                       help="only devices on your Tailscale network")
     parser.add_argument("--port", type=int, help="port to listen on (default 8022)")
     start = parser.add_mutually_exclusive_group()
     start.add_argument("--autostart", action="store_true", help="start at boot")
@@ -275,37 +381,112 @@ def _arguments(argv: list[str]) -> argparse.Namespace:
     tunnel.add_argument("--no-tunnel", action="store_true", help="no tunnel or proxy")
     parser.add_argument("--yes", "-y", action="store_true",
                         help="take the default for anything not given, ask nothing")
+    parser.add_argument("--allow-root", action="store_true",
+                        help="set up as root anyway (every shell is then a root shell)")
     return parser.parse_args(argv)
+
+
+def _refuse_root(allow: bool) -> bool:
+    if os.geteuid() != 0:
+        return False
+    if allow:
+        say()
+        say("  Setting up as root (--allow-root).", RED + BOLD)
+        say("  Every shell Shellwalk opens is a root shell: a stolen password, a bug,", RED)
+        say("  or any process here that reaches 127.0.0.1 gets the whole machine.", RED)
+        return False
+    say()
+    say("  Do not set up Shellwalk as root.", RED + BOLD)
+    say("  Every shell it opens runs as the user that set it up, so as root a", DIM)
+    say("  stolen password is the whole machine. Make an ordinary user and run", DIM)
+    say("  setup as that user (log in as it over SSH, so systemd sees a session):", DIM)
+    say("      adduser walker              # any name; on some systems: useradd -m walker")
+    say("      ssh walker@<this machine>   # then clone Shellwalk and run setup.sh there")
+    say("  Only root here (a container), and you know what it means? Run", DIM)
+    say("      ./shellwalk setup --allow-root")
+    say()
+    return True
+
+
+def _current_mode(settings: dict) -> str:
+    host = settings.get("bind_host", LOOPBACK)
+    if host in (LOOPBACK, "localhost", "::1"):
+        return "local"
+    return "tailscale" if is_tailnet(host) else "lan"
+
+
+def _ask_where(current: str, server: str | None) -> str:
+    say("  1. Who should be able to open Shellwalk?", BOLD)
+    if server:
+        say(f"  This looks like a server on the internet: {server}.", AMBER)
+        say("  Here 1 or 3 is the way: 2 would put a shell on the internet, in plain HTTP.",
+            AMBER)
+    modes = ["local", "lan", "tailscale"]
+    default = current if not (server and current == "lan") else "local"
+    while True:
+        mode = modes[ask_choice("Your choice", [
+            "Only this machine (from your computer: an SSH tunnel, no password)",
+            "Every device on my local network (phone, laptop...), with a password",
+            "Only my Tailscale network (tailnet), with a password",
+        ], modes.index(default) + 1) - 1]
+        if mode == "lan" and server:
+            say()
+            say("  On this machine that means anyone on the internet can reach the login,", RED)
+            say("  and the password crosses the network unencrypted.", RED)
+            if not ask_yes_no("Do it anyway?", False):
+                say()
+                continue
+        say()
+        return mode
+
+
+def _tailscale_missing() -> None:
+    say("  Tailscale is not running on this machine, so there is no tailnet", RED)
+    say("  address to listen on. Install it and sign in, then run setup again:", RED)
+    say("      curl -fsSL https://tailscale.com/install.sh | sh")
+    say("      sudo tailscale up")
+    say("  Put Tailscale on your phone and computer too, with the same account.", DIM)
+    say()
 
 
 def setup(argv: list[str]) -> int:
     args = _arguments(argv)
+    if _refuse_root(args.allow_root):
+        return 2
     interactive = sys.stdin.isatty() and not args.yes
     settings = load_settings()
-    current_lan = settings.get("bind_host", LOOPBACK) not in ("127.0.0.1", "localhost", "::1")
+    current = _current_mode(settings)
     current_port = int(settings.get("port") or 8022)
     can_autostart = systemd_present()
+    server = server_reason()
 
     say()
     say("  Shellwalk setup", AMBER + BOLD)
     say(f"  Settings and passwords live in {DATA_HOME}", DIM)
     if auth.password_is_set():
-        say("  A LAN password is already set. It stays as it is; to start over, "
+        say("  A password is already set. It stays as it is; to start over, "
             "run ./shellwalk reset-auth.", DIM)
     say()
 
     # 1. Where from
-    if args.lan or args.local:
-        lan = args.lan
+    if args.lan or args.local or args.tailscale:
+        mode = "lan" if args.lan else "tailscale" if args.tailscale else "local"
+        if mode == "lan" and server:
+            say(f"  Warning: this looks like a server on the internet ({server}).", RED)
+            say("  --lan puts the login on the internet, in plain HTTP.", RED)
+            say()
     elif interactive:
-        say("  1. Who should be able to open Shellwalk?", BOLD)
-        lan = ask_choice("Your choice", [
-            "Only this machine (open it here, or through an SSH tunnel)",
-            "Every device on my local network (phone, laptop...), with a password",
-        ], 2 if current_lan else 1) == 2
-        say()
+        mode = _ask_where(current, server)
     else:
-        lan = current_lan
+        mode = current
+
+    bind = {"local": LOOPBACK, "lan": LAN}.get(mode)
+    if mode == "tailscale":
+        bind = tailscale_address()
+        if not bind:
+            _tailscale_missing()
+            return 1
+    lan = mode != "local"                      # reached from other devices
 
     # 2. Port
     if args.port is not None:
@@ -336,6 +517,7 @@ def setup(argv: list[str]) -> int:
         say("  4. Will you reach it from the internet through a tunnel or reverse",
             BOLD)
         say("     proxy on this machine (cloudflared, ngrok, nginx, socat...)?", BOLD)
+        say("     Not an SSH tunnel or Tailscale: for those the answer is no.", DIM)
         say("     Such a tunnel connects from 127.0.0.1, so Shellwalk then stops", DIM)
         say("     trusting 127.0.0.1 by itself: on this machine too you sign in once,", DIM)
         say("     with the link from ./shellwalk link.", DIM)
@@ -349,14 +531,14 @@ def setup(argv: list[str]) -> int:
             "skipped. Start it by hand with ./shellwalk", RED)
         autostart = False
 
-    save_settings({"bind_host": LAN if lan else LOOPBACK, "port": port})
+    save_settings({"bind_host": bind, "port": port})
 
     if tunnel:
         auth.set_tunnel_mode(True)
     elif auth.internet_password_active():
         if auth.tunnel_mode():
             say("  Tunnel mode stays on: an internet password is active "
-                "(Settings \u203a Access).", DIM)
+                "(Settings › Access).", DIM)
     else:
         auth.set_tunnel_mode(False)
 
@@ -371,7 +553,7 @@ def setup(argv: list[str]) -> int:
     else:
         disable_autostart()
 
-    _summary(lan, port, setup_password)
+    _summary(mode, bind, port, setup_password)
 
     # Start, or restart so the new address and port take effect. Last, and
     # without waiting: when this runs from a Shellwalk terminal, the restart
@@ -381,7 +563,7 @@ def setup(argv: list[str]) -> int:
         _systemctl("--no-block", verb, SERVICE_NAME)
         say(f"  Shellwalk is {'restarting' if verb == 'restart' else 'starting'} "
             f"as a service. Logs: journalctl --user -u shellwalk -f", DIM)
-    elif port_in_use(port):
+    elif port_in_use(port) or port_in_use(port, bind):
         say(f"  Something already listens on port {port}. If it is Shellwalk, "
             "restart it to apply", DIM)
         say("  these settings; otherwise run ./shellwalk setup again and pick "
@@ -393,25 +575,38 @@ def setup(argv: list[str]) -> int:
     return 0
 
 
-def _summary(lan: bool, port: int, setup_password: str | None) -> None:
+def _ssh_target() -> str:
+    """What to type after ssh: this machine's address on the default route
+    (a VPS's public one, a home box's LAN one), else its hostname."""
+    return default_route_address() or socket.gethostname()
+
+
+def _summary(mode: str, bind: str, port: int, setup_password: str | None) -> None:
     say("  Done.", GREEN + BOLD)
     say()
-    say("  Open Shellwalk at:", BOLD)
-    say(f"      http://127.0.0.1:{port}        (on this machine)")
-    if lan:
+    if mode == "local":
+        _summary_ssh(port)
+    elif mode == "tailscale":
+        say("  Open Shellwalk from any device on your tailnet (Tailscale on):", BOLD)
+        name = tailscale_name()
+        if name:
+            say(f"      http://{name}:{port}")
+            short = name.split(".")[0]
+            say(f"      http://{short}:{port}" + " " * max(1, len(name) - len(short))
+                + "(the same, with MagicDNS)")
+        say(f"      http://{bind}:{port}")
+        say("  It does not answer on 127.0.0.1, nor on the public address.", DIM)
+        say()
+    else:
+        say("  Open Shellwalk at:", BOLD)
+        say(f"      http://127.0.0.1:{port}        (on this machine)")
         addresses = lan_addresses()
         for address in addresses:
             say(f"      http://{address}:{port}" + " " * max(1, 17 - len(address))
                 + "(from your network)")
         if not addresses:
             say(f"      http://<this machine's IP>:{port}   (from your network)")
-    else:
-        user = os.environ.get("USER") or "you"
-        host = socket.gethostname()
-        say(f"  From another computer, through SSH:", DIM)
-        say(f"      ssh -L {port}:127.0.0.1:{port} {user}@{host}")
-        say(f"      then open http://127.0.0.1:{port} there")
-    say()
+        say()
 
     if auth.tunnel_mode():
         say("  Tunnel mode is on: 127.0.0.1 is not trusted by itself. To sign in "
@@ -420,25 +615,62 @@ def _summary(lan: bool, port: int, setup_password: str | None) -> None:
             "./shellwalk link", DIM)
         say()
 
-    if lan:
-        if setup_password:
-            expires = time.strftime("%H:%M", time.localtime(auth.bootstrap_expires_at()))
-            say("  Setup password (shown only now):", BOLD)
-            say(f"      {AMBER}{BOLD}{setup_password}{OFF}")
-            say(f"  Use it once, from a device on your network, before {expires}. "
-                f"It then asks", DIM)
-            say("  you to choose your real password. If it expires, run "
-                "./shellwalk setup again.", DIM)
-        elif auth.password_is_set():
-            say("  Sign in from your network with your LAN password.", DIM)
-        elif auth.lan_open():
-            say("  “LAN without a password” is on (Settings › Access): "
-                "anyone on your network gets a shell here.", RED)
+    if mode == "local":
+        return
+    where = "your tailnet" if mode == "tailscale" else "your network"
+    if setup_password:
+        expires = time.strftime("%H:%M", time.localtime(auth.bootstrap_expires_at()))
+        say("  Setup password (shown only now):", BOLD)
+        say(f"      {AMBER}{BOLD}{setup_password}{OFF}")
+        say(f"  Use it once, from a device on {where}, before {expires}. "
+            f"It then asks", DIM)
+        say("  you to choose your real password. If it expires, run "
+            "./shellwalk setup again.", DIM)
+    elif auth.password_is_set():
+        say(f"  Sign in from {where} with your password.", DIM)
+    elif auth.lan_open():
+        say("  “LAN without a password” is on (Settings › Access): "
+            f"anyone on {where} gets a shell here.", RED)
+    say()
+    if shutil.which("ufw"):
+        rule = (f"sudo ufw allow in on tailscale0 to any port {port} proto tcp"
+                if mode == "tailscale" else f"sudo ufw allow {port}/tcp")
+        say(f"  If the ufw firewall is enabled, allow the port: {rule}", DIM)
         say()
-        if shutil.which("ufw"):
-            say(f"  If the ufw firewall is enabled, allow the port: "
-                f"sudo ufw allow {port}/tcp", DIM)
-            say()
+
+
+def _summary_ssh(port: int) -> None:
+    user = _user()
+    target = _ssh_target()
+    say(f"  On this machine:  http://127.0.0.1:{port}", BOLD)
+    say()
+    say("  From your own computer, through an SSH tunnel. Run there:", BOLD)
+    say(f"      ssh -N -L {port}:127.0.0.1:{port} {user}@{target}")
+    say(f"  and, while it runs, open http://localhost:{port} in that computer's browser.",
+        DIM)
+    if not auth.tunnel_mode():
+        say("  No password: SSH has already checked who you are, and nothing new", DIM)
+        say("  is exposed to the network.", DIM)
+    say(f"  Port {port} taken on your computer? Use another one on the left:", DIM)
+    say(f"      ssh -N -L 9000:127.0.0.1:{port} {user}@{target}   "
+        f"→ http://localhost:9000", DIM)
+    say()
+    say("  To open the tunnel with just `ssh shellwalk`, add this to", DIM)
+    say("  ~/.ssh/config on your computer:", DIM)
+    say("      Host shellwalk")
+    say(f"          HostName {target}")
+    say(f"          User {user}")
+    say(f"          LocalForward {port} 127.0.0.1:{port}")
+    say()
+    others = other_login_users()
+    if others and not auth.tunnel_mode():
+        shown = ", ".join(others[:5]) + (", ..." if len(others) > 5 else "")
+        say(f"  Other accounts can log in here ({shown}). They can reach", RED)
+        say("  127.0.0.1 too, and would get your shell without a password. If you do", RED)
+        say("  not trust them, answer yes to the tunnel question (./shellwalk setup", RED)
+        say("  --tunnel): every browser then signs in, with the link from ./shellwalk link.",
+            RED)
+        say()
 
 
 # ------------------------------------------------------------- reset / status
@@ -451,7 +683,7 @@ def reset_auth(argv: list[str]) -> int:
     args = parser.parse_args(argv)
 
     say()
-    say("  This removes the LAN password, switches off “LAN without a password”,", BOLD)
+    say("  This removes the password, switches off “LAN without a password”,", BOLD)
     say("  signs out every browser, and makes Shellwalk listen on this machine only.")
     say("  Devices enrolled with an internet password are kept (revoke them in Settings).", DIM)
     if not args.yes:
@@ -484,11 +716,14 @@ def status(argv: list[str]) -> int:
     host = settings.get("bind_host", LOOPBACK)
     port = settings.get("port", 8022)
     say()
+    reach = {"local": "this machine (and SSH tunnels)", "lan": "the local network",
+             "tailscale": "your Tailscale network"}[_current_mode(settings)]
     say(f"  Data         {DATA_HOME}")
     say(f"  Listens on   {host}:{port}"
         + ("" if host in ("127.0.0.1", "::1") or auth.lan_exposure_allowed()
            else "  (falls back to 127.0.0.1: nothing protects the LAN)"))
-    say(f"  LAN password {'set' if auth.password_is_set() else 'not set'}")
+    say(f"  Reachable    from {reach}")
+    say(f"  Password     {'set' if auth.password_is_set() else 'not set'}")
     if auth.bootstrap_active():
         expires = time.strftime("%H:%M", time.localtime(auth.bootstrap_expires_at()))
         say(f"  Setup pass.  active until {expires}")
@@ -499,7 +734,8 @@ def status(argv: list[str]) -> int:
         say(f"  Autostart    {'on' if autostart_enabled() else 'off'}"
             + (f", service {'running' if service_active() else 'stopped'}"
                if unit_path().is_file() else ""))
-    say(f"  Running      {'yes' if port_in_use(int(port)) else 'no'}")
+    running = port_in_use(int(port)) or port_in_use(int(port), host)
+    say(f"  Running      {'yes' if running else 'no'}")
     say()
     return 0
 
@@ -513,8 +749,15 @@ def link(argv: list[str]) -> int:
         description="Print the link that signs in a browser on this machine.")
     parser.add_argument("--open", action="store_true", help="also open it in the browser")
     args = parser.parse_args(argv)
-    port = int(load_settings().get("port") or 8022)
+    settings = load_settings()
+    port = int(settings.get("port") or 8022)
+    host = settings.get("bind_host", LOOPBACK)
     token = auth.local_token()
+    if is_tailnet(host) and port_in_use(port, host) and not port_in_use(port):
+        say(f"  Shellwalk listens only on {host} (Tailscale), and this link needs", RED)
+        say("  127.0.0.1. Sign in from your tailnet with your password; if you lost", DIM)
+        say("  it, ./shellwalk reset-auth puts it back on this machine only.", DIM)
+        return 1
     if not port_in_use(port) or not token:
         say(f"  Shellwalk is not running on port {port}. Start it first.", RED)
         return 1

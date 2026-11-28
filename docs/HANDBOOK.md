@@ -348,8 +348,14 @@ changes, ever.
 `bash setup.sh` builds the virtualenv and then runs `./shellwalk setup`, which
 asks:
 
-1. **Who can open it:** only this machine (`127.0.0.1`), or every device on the
-   local network (`0.0.0.0`).
+1. **Who can open it:** only this machine (`127.0.0.1`; from elsewhere through
+   an SSH tunnel, for which setup prints the command and a `~/.ssh/config`
+   block), every device on the local network (`0.0.0.0`), or only the Tailscale
+   network (the machine's `100.x` tailnet address, read from `tailscale ip -4`).
+   On a machine with a public address, or on a known cloud, setup says so and
+   asks for confirmation before `0.0.0.0`. At start, Shellwalk waits up to two
+   minutes for a tailnet address to appear, since a user service cannot wait
+   for `tailscaled` by itself. Setup refuses to run as root unless given `--allow-root`.
 2. **Port:** 8022 by default.
 3. **Start at boot:** writes `~/.config/systemd/user/shellwalk.service` for this
    checkout and runs `loginctl enable-linger`, so it starts at boot without
@@ -357,7 +363,7 @@ asks:
    prints the one command to run.
 4. **A tunnel or reverse proxy:** turns on [tunnel mode](#how-trust-works).
 
-Every answer can be given as an option instead (`--local`/`--lan`, `--port`,
+Every answer can be given as an option instead (`--local`/`--lan`/`--tailscale`, `--port`,
 `--autostart`/`--no-autostart`, `--tunnel`/`--no-tunnel`, `--yes` for the
 defaults), for scripted installs. Run it again at any time to change them.
 

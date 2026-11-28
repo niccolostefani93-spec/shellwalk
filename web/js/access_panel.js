@@ -75,15 +75,25 @@ export function tabAccess(ctx) {
       ? el("span", { text: "This machine's own browser needs no password " +
           "\u2014 the app is bound to loopback, so only your tunnel or this " +
           "device can reach it.", style: "color:var(--ink-faint);" })
-      : el("span", { text: "Bound to 0.0.0.0: this password is what stands " +
-          "between your LAN and a shell on this machine.",
+      : el("span", { text: `Bound to ${status.bind_host_live}: this password is what stands ` +
+          "between the network and a shell on this machine.",
           style: "color:var(--warn);" });
 
     const bindPending = status.bind_host_live !== status.bind_host_saved;
-    const bindLabel = (host) => host === "0.0.0.0" ? "This network (LAN)" : "This device only";
+    // A third value comes from `./shellwalk setup --tailscale`: the tailnet address.
+    const isTailnet = (host) => {
+      const m = /^100\.(\d+)\./.exec(host || "");
+      return !!m && Number(m[1]) >= 64 && Number(m[1]) <= 127;
+    };
+    const bindLabel = (host) => host === "0.0.0.0" ? "This network (LAN)"
+      : ["127.0.0.1", "localhost", "::1"].includes(host) ? "This device only"
+      : isTailnet(host) ? "Tailscale" : host;
+    const bindChoices = ["127.0.0.1", "0.0.0.0"];
+    if (!bindChoices.includes(status.bind_host_saved)) bindChoices.push(status.bind_host_saved);
 
     const setBind = async (host) => {
       if (host === status.bind_host_saved) return;
+      if (!["127.0.0.1", "0.0.0.0"].includes(host)) return;   // set by ./shellwalk setup
       let sessionNote = "";
       try {
         const upd = await api.updateStatus();
@@ -119,7 +129,7 @@ export function tabAccess(ctx) {
       } catch (error) { toast(error.message, "error"); }
     };
 
-    const bindToggle = el("div", { class: "segmented", role: "tablist" }, ["127.0.0.1", "0.0.0.0"].map((host) =>
+    const bindToggle = el("div", { class: "segmented", role: "tablist" }, bindChoices.map((host) =>
       el("button", {
         role: "tab",
         class: `seg${status.bind_host_saved === host ? " is-on" : ""}`,
@@ -137,6 +147,8 @@ export function tabAccess(ctx) {
                          style: "color:var(--warn);" })
           : el("span", { text: status.bind_host_saved === "0.0.0.0"
               ? "Reachable from any device on this network, at this machine's address."
+              : isTailnet(status.bind_host_saved)
+              ? `Reachable only from your Tailscale network, at ${status.bind_host_saved}.`
               : "Reachable only from this device, or through a tunnel you've set up." }),
       ]),
     ]);
