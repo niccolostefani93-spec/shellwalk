@@ -479,6 +479,23 @@ def bump_session_epoch() -> None:
 
 # ------------------------------------------------------------ session cookie
 
+def is_https(scope) -> bool:
+    """Whether the browser reached us over HTTPS: directly, or through a
+    proxy on this machine (cloudflared, Caddy) that terminates TLS and says
+    so in X-Forwarded-Proto. The header counts only from a loopback peer, so
+    a remote client cannot claim it; at worst a false claim makes a cookie
+    stricter, never weaker."""
+    if scope.get("scheme") in ("https", "wss"):
+        return True
+    client = scope.get("client")
+    if not client or client[0] not in ("127.0.0.1", "::1"):
+        return False
+    for name, value in scope.get("headers", ()):
+        if name == b"x-forwarded-proto":
+            return value.split(b",")[0].strip().lower() == b"https"
+    return False
+
+
 def issue_cookie(response, *, via: str, device_id: str | None = None,
                  secure: bool = False) -> None:
     """Set the session cookie. `secure` when the browser reached us over

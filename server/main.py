@@ -409,7 +409,7 @@ async def api_file(path: str) -> Response:
     # system's MIME table before giving up and calling it text.
     media_type = (BROWSER_NATIVE.get(ext) or mimetypes.guess_type(target.name)[0]
                   or "text/plain; charset=utf-8")
-    headers = {"Content-Disposition": f'inline; filename="{target.name}"'}
+    headers = {"Content-Disposition": _disposition("inline", target.name)}
     if ext in SANDBOX_INLINE:
         # This origin can open a root shell. Never let a previewed .html or
         # .svg run script against it.
@@ -454,9 +454,15 @@ async def api_download(path: str) -> Response:
 
 
 def _attachment(name: str) -> str:
+    return _disposition("attachment", name)
+
+
+def _disposition(kind: str, name: str) -> str:
+    # ASCII fallback without quotes or control characters (a Linux file name
+    # may hold both), plus the exact name percent-encoded per RFC 6266.
     from urllib.parse import quote
-    ascii_name = name.encode("ascii", "replace").decode().replace('"', "_")
-    return f'attachment; filename="{ascii_name}"; filename*=UTF-8\'\'{quote(name)}'
+    ascii_name = "".join(c if " " <= c < "\x7f" and c not in '"\\' else "_" for c in name)
+    return f'{kind}; filename="{ascii_name}"; filename*=UTF-8\'\'{quote(name)}'
 
 
 # Already compressed: deflating them again costs CPU and saves nothing.

@@ -126,6 +126,12 @@ def _is_lan_peer(ip: str) -> bool:
 
     A public/internet address obviously isn't LAN either, and `is_private`
     already returns False for those.
+
+    Tailscale addresses (100.64.0.0/10) are not `is_private` in Python, so
+    they count only when this server listens on its own tailnet address
+    (`./shellwalk setup --tailscale`): then only tailnet peers can reach it
+    at all. Bound to 0.0.0.0, a 100.64 peer could be a neighbour on a
+    carrier's shared address space, so it is not trusted there.
     """
     try:
         addr = ipaddress.ip_address(ip)
@@ -133,7 +139,19 @@ def _is_lan_peer(ip: str) -> bool:
         return False
     if addr.is_loopback or addr.is_link_local:
         return False
+    if addr in TAILNET and _bound_to_tailnet():
+        return True
     return addr.is_private
+
+
+TAILNET = ipaddress.ip_network("100.64.0.0/10")
+
+
+def _bound_to_tailnet() -> bool:
+    try:
+        return ipaddress.ip_address(os.environ.get("SHELLWALK_BIND_HOST", "")) in TAILNET
+    except ValueError:
+        return False
 
 
 # One rule for everything: a request that got past gate.py (loopback trust, a
@@ -212,7 +230,7 @@ async def login_submit(request: Request) -> JSONResponse:
         # A session that opens nothing: gate.py does not trust via=bootstrap.
         # Its only use is /auth/first-password below.
         auth.issue_cookie(response, via="bootstrap",
-                          secure=request.url.scheme == "https")
+                          secure=auth.is_https(request.scope))
         return response
 
     if not auth.verify_password(password):
@@ -221,7 +239,7 @@ async def login_submit(request: Request) -> JSONResponse:
 
     auth.register_success(ip)
     response = JSONResponse({"ok": True})
-    auth.issue_cookie(response, via="password", secure=request.url.scheme == "https")
+    auth.issue_cookie(response, via="password", secure=auth.is_https(request.scope))
     return response
 
 
@@ -243,7 +261,7 @@ async def first_password(request: Request) -> JSONResponse:
                             status_code=400)
     auth.set_password(password)                    # bumps the epoch
     response = JSONResponse({"ok": True})
-    auth.issue_cookie(response, via="password", secure=request.url.scheme == "https")
+    auth.issue_cookie(response, via="password", secure=auth.is_https(request.scope))
     return response
 
 
@@ -284,7 +302,7 @@ async def login_internet_submit(request: Request) -> JSONResponse:
     label = str(body.get("label", "") or "Web device")[:60]
     meta = _device_meta(request, body)
     device_id, token = devices.create(label=label, meta=meta)
-    secure = request.url.scheme == "https"
+    secure = auth.is_https(request.scope)
 
     response = JSONResponse({"ok": True, "device_id": device_id})
     auth.issue_cookie(response, via="device", device_id=device_id, secure=secure)
@@ -321,7 +339,7 @@ async def auth_local_get(request: Request, token: str = "") -> Any:
     if not auth.consume_local_token(token):
         return RedirectResponse("/auth/login?admin=1")
     response = RedirectResponse("/")
-    auth.issue_cookie(response, via="local", secure=request.url.scheme == "https")
+    auth.issue_cookie(response, via="local", secure=auth.is_https(request.scope))
     return response
 
 
@@ -334,7 +352,7 @@ async def auth_local_post(request: Request) -> JSONResponse:
     if not auth.consume_local_token(token):
         return JSONResponse({"error": "bad_token"}, status_code=401)
     response = JSONResponse({"ok": True})
-    auth.issue_cookie(response, via="local", secure=request.url.scheme == "https")
+    auth.issue_cookie(response, via="local", secure=auth.is_https(request.scope))
     return response
 
 
@@ -441,6 +459,8 @@ async def access_devices_rename(request: Request, payload: dict[str, Any]) -> di
 @router.post("/api/access/password")
 async def access_set_password(request: Request, payload: dict[str, Any]) -> dict:
     password = str(payload.get("password", ""))
+    if password and len(password) < auth.MIN_PASSWORD_LENGTH:
+        raise HTTPException(400, f"At least {auth.MIN_PASSWORD_LENGTH} characters.")
     if not password:
         # No password left: back to the unconfigured state (auth.reset_access)
         # and loopback only from the next start. The running server is

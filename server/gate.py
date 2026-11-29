@@ -193,7 +193,7 @@ def _evaluate(scope) -> tuple[bool, str | None]:
     dev = devices.read_cookie(_cookies(scope))
     if dev is not None:
         kind, new_token = devices.try_grant(dev["device_id"], dev["token"])
-        secure = scope.get("scheme") == "https"
+        secure = auth.is_https(scope)
         if kind == "ok":
             cookie = (devices.set_cookie_header(dev["device_id"], new_token, secure)
                       if new_token else None)

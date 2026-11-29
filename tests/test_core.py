@@ -661,3 +661,62 @@ def test_each_browser_gets_its_own_tmux_client():
             viewer.close()
         session.close()
         subprocess.run(["tmux", "-L", pty_session.TMUX_SOCKET, "kill-server"], capture_output=True)
+
+
+def test_tailnet_peers_count_as_lan_only_on_a_tailnet_bind(monkeypatch):
+    """Python's is_private leaves out 100.64.0.0/10, which once locked
+    `setup --tailscale` users out of their own first sign-in."""
+    from server.auth_routes import _is_lan_peer
+    monkeypatch.setenv("SHELLWALK_BIND_HOST", "100.101.2.3")
+    assert _is_lan_peer("100.80.1.1")
+    assert _is_lan_peer("192.168.1.5")
+    assert not _is_lan_peer("127.0.0.1")
+    assert not _is_lan_peer("8.8.8.8")
+    # Bound to every interface, a 100.64 peer may be a carrier neighbour.
+    monkeypatch.setenv("SHELLWALK_BIND_HOST", "0.0.0.0")
+    assert not _is_lan_peer("100.80.1.1")
+
+
+def test_https_is_trusted_from_a_local_proxy_only():
+    from server.auth import is_https
+    proxied = [(b"x-forwarded-proto", b"https")]
+    assert is_https({"scheme": "https", "client": ("8.8.8.8", 1), "headers": []})
+    assert is_https({"scheme": "http", "client": ("127.0.0.1", 1), "headers": proxied})
+    assert not is_https({"scheme": "http", "client": ("8.8.8.8", 1), "headers": proxied})
+    assert not is_https({"scheme": "http", "client": ("127.0.0.1", 1), "headers": []})
+
+
+def test_content_disposition_survives_hostile_names():
+    from server.main import _disposition
+    value = _disposition("inline", 'a"b\nè😀.txt')
+    value.encode("latin-1")                      # a header must encode
+    assert "\n" not in value and 'filename="a_b___.txt"' in value
+    assert "filename*=UTF-8''a%22b%0A%C3%A8%F0%9F%98%80.txt" in value
+
+
+def test_login_next_accepts_only_paths_on_this_site():
+    """login.html sends the browser to ?next= after sign-in: a javascript:
+    URL there would run script in an origin that holds a shell."""
+    import re
+    from pathlib import Path
+    page = (Path(__file__).parent.parent / "web" / "login.html").read_text()
+    guard = re.search(r"const next = /(.+?)/\.test\(rawNext\)", page)
+    assert guard, "login.html must validate next before using it"
+    allowed = re.compile(guard.group(1).replace("\\/", "/"))
+    for good in ["/", "/edit.html?path=/etc", "/api/x"]:
+        assert allowed.search(good), good
+    for bad in ["javascript:alert(1)", "//evil.example", "/\\evil.example",
+                "https://evil.example", ""]:
+        assert not allowed.search(bad), bad
+
+
+def test_settings_password_has_a_minimum_length():
+    import asyncio
+    import pytest
+    from fastapi import HTTPException
+    from server import auth
+    from server.auth_routes import access_set_password
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(access_set_password(None, {"password": "x" * (auth.MIN_PASSWORD_LENGTH - 1)}))
+    assert error.value.status_code == 400
+    assert asyncio.run(access_set_password(None, {"password": "x" * auth.MIN_PASSWORD_LENGTH}))["ok"]

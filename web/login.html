@@ -91,7 +91,10 @@
 <script>
 (function () {
   const params = new URLSearchParams(location.search);
-  const next = params.get("next") || "/";
+  // Only a path on this site: "//evil.example" or "javascript:..." would
+  // send a freshly signed-in browser elsewhere, or run script here.
+  const rawNext = params.get("next") || "/";
+  const next = /^\/(?![\/\\])/.test(rawNext) ? rawNext : "/";
   const passwordSet = {{PASSWORD_SET}};
   const isLoopback = {{IS_LOOPBACK}};
   const isLan = {{IS_LAN}};
