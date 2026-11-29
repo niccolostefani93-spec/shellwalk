@@ -1,1 +1,1 @@
-cd {cwd} && zip -r {file_name}.zip {file_name}
+cd {cwd} && zip -r ./{file_name}.zip ./{file_name}

@@ -194,10 +194,11 @@ def test_auth_session_roundtrip_and_epoch_invalidation():
         auth.bump_session_epoch()
         assert auth.read_session({auth.COOKIE_NAME: token}) is None
 
-        # a "local" session is exempt from the epoch, on purpose
+        # a recovery ("local") session ends with the epoch too: "sign out
+        # everywhere" means everywhere; ./shellwalk link gets you back in
         local_token = auth.sign({"via": "local", "iat": time.time(),
                                  "ep": auth.session_epoch() - 1})
-        assert auth.read_session({auth.COOKIE_NAME: local_token}) is not None
+        assert auth.read_session({auth.COOKIE_NAME: local_token}) is None
     finally:
         auth.AUTH_DIR = original
         auth._key_cache = None
@@ -232,9 +233,9 @@ def test_auth_rate_limiting():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-def test_auth_local_recovery_token_not_single_use():
-    """Deliberately not consumed on use - see server/auth.py docstring: a
-    single-use token means one lost cookie locks you out until reboot."""
+def test_auth_local_recovery_token_single_use():
+    """Consumed on use, so a link left in browser history opens nothing.
+    Not a lock-out: ./shellwalk link prints the current one any time."""
     import shutil, tempfile
     from pathlib import Path as P
     from server import auth
@@ -246,7 +247,10 @@ def test_auth_local_recovery_token_not_single_use():
     try:
         token = auth.new_local_token()
         assert auth.consume_local_token(token)
-        assert auth.consume_local_token(token)          # still works
+        assert not auth.consume_local_token(token)      # used up
+        fresh = auth.local_token()
+        assert fresh and fresh != token
+        assert auth.consume_local_token(fresh)
         assert not auth.consume_local_token("wrong-token")
         assert not auth.consume_local_token("")
     finally:

@@ -8,9 +8,8 @@ turned off every check in the app, and nothing said so.
 
 So this module is imported and wired into server/gate.py unconditionally, in
 main.py, the same way the PTY and the filesystem view are. There is no
-active.json for this. There is no "disable" switch other than deliberately
-choosing an empty LAN password (see lan_open below), which is a decision this
-module makes you take on purpose, not a state you can arrive at by accident.
+active.json for this. There is no "disable" switch: the LAN always needs a
+password, and with none set the server stays on 127.0.0.1.
 
 Everything here is stdlib only — hmac, hashlib, secrets, json. No new
 dependency, on purpose: this project has already cost its owner one afternoon
@@ -53,7 +52,6 @@ DEFAULTS = {
     "block_auth_after": 20,      # failures overall before login is frozen
                                   # entirely, until cleared from loopback
     "block_authentications": False,
-    "lan_open": False,           # deliberate, explicit "no password on the LAN"
     "tunnel_mode": False,        # see tunnel_mode() below
 }
 
@@ -77,14 +75,24 @@ def _read(name: str, default: Any) -> Any:
         return default
 
 
+def write_private(path: Path, text: str) -> None:
+    """Write a secret file whole or not at all, readable only by its owner
+    from the first byte: a temporary 0600 file beside it, then os.replace.
+    A crash mid-write leaves the old file, never a truncated one."""
+    tmp = path.with_name(f".{path.name}.{secrets.token_hex(4)}.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, "w") as handle:
+            handle.write(text)
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
 def _write(name: str, data: Any) -> None:
     _ensure_dir()
-    path = AUTH_DIR / name
-    path.write_text(json.dumps(data, indent=2))
-    try:
-        os.chmod(path, 0o600)
-    except OSError:
-        pass
+    write_private(AUTH_DIR / name, json.dumps(data, indent=2))
 
 
 def _auth() -> dict:
@@ -122,11 +130,7 @@ def _signing_key() -> bytes:
             return _key_cache
     raw = secrets.token_bytes(32)
     _ensure_dir()
-    path.write_text(raw.hex())
-    try:
-        os.chmod(path, 0o600)
-    except OSError:
-        pass
+    write_private(path, raw.hex())
     _key_cache = raw
     return raw
 
@@ -183,6 +187,22 @@ def unsign(token: str, max_age: int) -> dict | None:
 
 _SCRYPT_N, _SCRYPT_R, _SCRYPT_P = 2 ** 14, 8, 1
 
+# No real password is this long; a huge one only makes hashing slow.
+MAX_PASSWORD_LENGTH = 1024
+
+
+def _scrypt(password: str, salt: bytes) -> str:
+    if len(password) > MAX_PASSWORD_LENGTH:
+        raise ValueError("password too long")
+    return _b64(hashlib.scrypt(password.encode(), salt=salt,
+                               n=_SCRYPT_N, r=_SCRYPT_R, p=_SCRYPT_P, dklen=32))
+
+
+def _matches(password: str, stored_hash, stored_salt) -> bool:
+    if not stored_hash or not stored_salt or len(password) > MAX_PASSWORD_LENGTH:
+        return False
+    return hmac.compare_digest(_scrypt(password, _unb64(stored_salt)), stored_hash)
+
 
 def password_is_set() -> bool:
     return bool(_auth().get("password_hash"))
@@ -190,10 +210,9 @@ def password_is_set() -> bool:
 
 def set_password(password: str) -> None:
     salt = secrets.token_bytes(16)
-    digest = hashlib.scrypt(password.encode(), salt=salt,
-                            n=_SCRYPT_N, r=_SCRYPT_R, p=_SCRYPT_P, dklen=32)
+    digest = _scrypt(password, salt)
     data = _auth()
-    data["password_hash"] = _b64(digest)
+    data["password_hash"] = digest
     data["password_salt"] = _b64(salt)
     for key in ("bootstrap_hash", "bootstrap_salt", "bootstrap_expires_at"):
         data.pop(key, None)       # a real password retires the bootstrap one
@@ -203,12 +222,7 @@ def set_password(password: str) -> None:
 
 def verify_password(password: str) -> bool:
     data = _auth()
-    stored_hash, stored_salt = data.get("password_hash"), data.get("password_salt")
-    if not stored_hash or not stored_salt:
-        return False
-    digest = hashlib.scrypt(password.encode(), salt=_unb64(stored_salt),
-                            n=_SCRYPT_N, r=_SCRYPT_R, p=_SCRYPT_P, dklen=32)
-    return hmac.compare_digest(_b64(digest), stored_hash)
+    return _matches(password, data.get("password_hash"), data.get("password_salt"))
 
 
 def clear_password() -> None:
@@ -242,10 +256,6 @@ FIRST_PASSWORD_SECONDS = 15 * 60       # how long a bootstrap login may take
 MIN_PASSWORD_LENGTH = 8
 
 
-def _scrypt(password: str, salt: bytes) -> str:
-    return _b64(hashlib.scrypt(password.encode(), salt=salt,
-                               n=_SCRYPT_N, r=_SCRYPT_R, p=_SCRYPT_P, dklen=32))
-
 
 def issue_bootstrap_password(minutes: float = BOOTSTRAP_MINUTES) -> str | None:
     """A new bootstrap password, or None when a real password already exists
@@ -277,8 +287,7 @@ def verify_bootstrap_password(password: str) -> bool:
     if not bootstrap_active():
         return False
     data = _auth()
-    return hmac.compare_digest(
-        _scrypt(password, _unb64(data["bootstrap_salt"])), data["bootstrap_hash"])
+    return _matches(password, data.get("bootstrap_hash"), data.get("bootstrap_salt"))
 
 
 def clear_bootstrap_password() -> None:
@@ -290,13 +299,13 @@ def clear_bootstrap_password() -> None:
 
 def reset_access() -> None:
     """Back to the unconfigured state: no LAN password, no bootstrap password,
-    LAN-without-password off, every session signed out. Devices enrolled
+    every session signed out. Devices enrolled
     through the internet password are left alone; revoke them in Settings."""
     data = _auth()
     for key in ("password_hash", "password_salt",
                 "bootstrap_hash", "bootstrap_salt", "bootstrap_expires_at"):
         data.pop(key, None)
-    data["lan_open"] = False
+    data.pop("lan_open", None)     # retired setting, older auth.json files
     _save_auth(data)
     bump_session_epoch()
 
@@ -304,11 +313,10 @@ def reset_access() -> None:
 def lan_exposure_allowed() -> bool:
     """May the server listen on a non-loopback address?
 
-    Only when something protects it there, or the owner deliberately chose
-    not to (lan_open): a real LAN password, an unexpired bootstrap password,
-    or lan_open. run.py checks the same rule on auth.json directly, because
-    it must work before server/ is importable."""
-    return password_is_set() or bootstrap_active() or lan_open()
+    Only when something protects it there: a real LAN password or an
+    unexpired bootstrap password. run.py checks the same rule on auth.json
+    directly, because it must work before server/ is importable."""
+    return password_is_set() or bootstrap_active()
 
 
 # ------------------------------------------------------ internet password
@@ -350,10 +358,9 @@ def internet_password_active() -> bool:
 
 def set_internet_password(password: str, slots: int, days: float) -> None:
     salt = secrets.token_bytes(16)
-    digest = hashlib.scrypt(password.encode(), salt=salt,
-                            n=_SCRYPT_N, r=_SCRYPT_R, p=_SCRYPT_P, dklen=32)
+    digest = _scrypt(password, salt)
     data = _auth()
-    data["internet_password_hash"] = _b64(digest)
+    data["internet_password_hash"] = digest
     data["internet_password_salt"] = _b64(salt)
     data["internet_slots_total"] = max(1, int(slots))
     data["internet_slots_used"] = 0
@@ -377,12 +384,8 @@ def verify_internet_password(password: str) -> bool:
     if not internet_password_active():
         return False
     data = _auth()
-    stored_hash, stored_salt = data.get("internet_password_hash"), data.get("internet_password_salt")
-    if not stored_hash or not stored_salt:
-        return False
-    digest = hashlib.scrypt(password.encode(), salt=_unb64(stored_salt),
-                            n=_SCRYPT_N, r=_SCRYPT_R, p=_SCRYPT_P, dklen=32)
-    return hmac.compare_digest(_b64(digest), stored_hash)
+    return _matches(password, data.get("internet_password_hash"),
+                    data.get("internet_password_salt"))
 
 
 def consume_internet_slot() -> bool:
@@ -398,17 +401,6 @@ def consume_internet_slot() -> bool:
     data["internet_slots_used"] = used + 1
     _save_auth(data)
     return True
-
-
-def lan_open() -> bool:
-    """True only when explicitly toggled on in Settings.
-
-    Deliberately not inferred from 'no password set' — first boot has no
-    password set either, and that must fail closed, not open. Turning the LAN
-    password off is a choice you make with a switch, not one you arrive at by
-    leaving a field empty.
-    """
-    return bool(setting("lan_open"))
 
 
 # ------------------------------------------------------------- tunnel mode
@@ -508,7 +500,9 @@ def issue_cookie(response, *, via: str, device_id: str | None = None,
         COOKIE_NAME, sign(payload), max_age=SESSION_MAX_AGE,
         httponly=True, samesite="lax", path="/", secure=secure,
     )
-    set_locked(False)   # a real login always answers a pending "prove it again"
+    if via != "bootstrap":
+        set_locked(False)   # a real login answers a pending "prove it again";
+                            # a bootstrap session opens nothing, so it does not
 
 
 def read_session(cookies: dict[str, str]) -> dict | None:
@@ -518,8 +512,10 @@ def read_session(cookies: dict[str, str]) -> dict | None:
     payload = unsign(raw, SESSION_MAX_AGE)
     if payload is None:
         return None
-    if payload.get("via") != "local" and int(payload.get("ep", -1)) != session_epoch():
-        return None            # password changed, or "log out everywhere" pressed
+    if int(payload.get("ep", -1)) != session_epoch():
+        return None            # password changed, or "log out everywhere" pressed:
+                               # a recovery (via=local) session too; the link
+                               # (./shellwalk link) still works to get back in
     return payload
 
 
@@ -529,12 +525,12 @@ def clear_cookie(response) -> None:
 
 # ------------------------------------------------------ proof of locality
 #
-# Rewritten every boot, printed to the console, never expires during that
-# boot's lifetime. This is the actual safety net: whatever else goes wrong —
+# Rewritten every boot and after every use, printed to the console (or by
+# ./shellwalk link). This is the actual safety net: whatever else goes wrong —
 # forgotten password, a bad Settings change, a typo in the LAN password field
 # — sitting at the machine and reading its own terminal always gets you back
-# in. It cannot be phished or replayed from another boot, because it dies the
-# moment the process restarts.
+# in. It cannot be replayed: it dies when it is used and when the process
+# restarts.
 
 def new_local_token() -> str:
     token = secrets.token_urlsafe(32)
@@ -547,10 +543,14 @@ def local_token() -> str:
 
 
 def consume_local_token(token: str) -> bool:
+    """Single use: a good token is replaced at once, so a link left in the
+    browser history or a terminal scrollback opens nothing later.
+    `./shellwalk link` always prints the current one."""
     current = local_token()
-    if not token or not current:
+    if not token or not current or not hmac.compare_digest(current, token):
         return False
-    return hmac.compare_digest(current, token)
+    new_local_token()
+    return True
 
 
 # ------------------------------------------------------------- rate limiting

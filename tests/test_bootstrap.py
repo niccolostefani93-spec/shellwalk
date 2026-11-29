@@ -1,8 +1,8 @@
 """The setup (bootstrap) password and the never-expose-without-a-credential
 rule. These are the invariants listed in the release plan:
 
-  1. no non-loopback bind unless a real credential (or a live setup password,
-     or a deliberate lan_open) exists, enforced at startup;
+  1. no non-loopback bind unless a real credential (or a live setup password)
+     exists, enforced at startup;
   2. removing every credential reverts to loopback only;
   3. the setup password is refused once a real password exists, through a
      proxy or tunnel, after it expires, and after it was used once;
@@ -101,10 +101,10 @@ def test_exposure_rule_and_reset(auth_dir, monkeypatch):
     auth.set_password("a-real-password")
     assert both()
     auth.reset_access()
-    assert not both() and not auth.password_is_set() and not auth.lan_open()
+    assert not both() and not auth.password_is_set()
 
-    auth.set_setting("lan_open", True)                 # the deliberate choice
-    assert both()
+    auth.set_setting("lan_open", True)       # retired setting: opens nothing now
+    assert not both()
 
 
 def _client(app, client=LAN_CLIENT):

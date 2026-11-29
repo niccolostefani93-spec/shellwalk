@@ -11,6 +11,7 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from starlette.concurrency import run_in_threadpool
 
 from . import auth, devices
 from .config import WEB_DIR, load_settings, save_settings
@@ -200,7 +201,6 @@ async def login_submit(request: Request) -> JSONResponse:
     if remaining > 0:
         return JSONResponse({"error": "throttled", "retry_after": remaining},
                             status_code=429)
-    auth.register_attempt()
 
     bootstrap = not auth.password_is_set() and auth.bootstrap_active()
     if not auth.password_is_set() and not bootstrap:
@@ -214,6 +214,9 @@ async def login_submit(request: Request) -> JSONResponse:
     # see _is_lan_peer's docstring for why loopback doesn't qualify.
     if not _is_lan_peer(ip):
         return JSONResponse({"error": "lan_only"}, status_code=403)
+    # Only a request that can actually try a password starts the throttle:
+    # refused ones above must not keep the owner's own sign-in waiting.
+    auth.register_attempt()
 
     body = await request.json()
     password = str(body.get("password", ""))
@@ -221,7 +224,8 @@ async def login_submit(request: Request) -> JSONResponse:
     if bootstrap:
         # The setup password (see auth.py). Never through a proxy or tunnel,
         # even one that somehow presents a LAN address.
-        if _relayed(request) or not auth.verify_bootstrap_password(password):
+        if _relayed(request) or not await run_in_threadpool(
+                auth.verify_bootstrap_password, password):
             auth.register_failure(ip)
             return JSONResponse({"error": "bad_credentials"}, status_code=401)
         auth.register_success(ip)
@@ -233,7 +237,8 @@ async def login_submit(request: Request) -> JSONResponse:
                           secure=auth.is_https(request.scope))
         return response
 
-    if not auth.verify_password(password):
+    # scrypt takes a while: off the event loop, so terminals keep flowing.
+    if not await run_in_threadpool(auth.verify_password, password):
         auth.register_failure(ip)
         return JSONResponse({"error": "bad_credentials"}, status_code=401)
 
@@ -258,6 +263,9 @@ async def first_password(request: Request) -> JSONResponse:
     password = str(body.get("password", ""))
     if len(password) < auth.MIN_PASSWORD_LENGTH:
         return JSONResponse({"error": "too_short", "min": auth.MIN_PASSWORD_LENGTH},
+                            status_code=400)
+    if len(password) > auth.MAX_PASSWORD_LENGTH:
+        return JSONResponse({"error": "too_long", "max": auth.MAX_PASSWORD_LENGTH},
                             status_code=400)
     auth.set_password(password)                    # bumps the epoch
     response = JSONResponse({"ok": True})
@@ -289,7 +297,7 @@ async def login_internet_submit(request: Request) -> JSONResponse:
 
     body = await request.json()
     password = str(body.get("password", ""))
-    if not auth.verify_internet_password(password):
+    if not await run_in_threadpool(auth.verify_internet_password, password):
         auth.register_failure(ip)
         return JSONResponse({"error": "bad_credentials"}, status_code=401)
 
@@ -311,7 +319,7 @@ async def login_internet_submit(request: Request) -> JSONResponse:
 
 
 @router.post("/auth/logout")
-async def logout() -> JSONResponse:
+async def logout(request: Request) -> JSONResponse:
     """Clears the session, and — this is the part that used to be missing —
     suspends gate-level loopback trust too, via auth.set_locked(True).
 
@@ -323,10 +331,24 @@ async def logout() -> JSONResponse:
     needs to prove it again," regardless of which trust rule would otherwise
     have applied. It lifts itself the moment any real login succeeds — see
     auth.issue_cookie().
+
+    It also ends this browser's enrolled device, if it has one: otherwise its
+    device cookie would sign it straight back in on the next request.
+
+    /auth is open (the login page lives there), so this route checks for
+    itself that the caller is signed in: an anonymous client on the LAN must
+    not be able to lock the owner out. Anyone gets their own cookies
+    cleared, which costs nothing.
     """
+    from .gate import is_trusted, trusted_device
+    if is_trusted(request.scope):
+        device_id = trusted_device(request.scope)
+        if device_id:
+            devices.revoke(device_id)
+        auth.set_locked(True)
     response = JSONResponse({"ok": True})
     auth.clear_cookie(response)
-    auth.set_locked(True)
+    response.headers.append("set-cookie", devices.clear_cookie_header())
     return response
 
 
@@ -367,7 +389,6 @@ def _recovery_url() -> str:
 async def access_status(request: Request) -> dict[str, Any]:
     return {
         "password_set": auth.password_is_set(),
-        "lan_open": auth.lan_open(),
         "locked": auth.locked(),
         "bind_loopback_only": os.environ.get("SHELLWALK_BIND_HOST", "127.0.0.1")
                               in LOOPBACK_IPS,
@@ -394,6 +415,8 @@ async def access_set_internet_password(request: Request, payload: dict[str, Any]
     if not password:
         auth.clear_internet_password()
         return {"ok": True, "internet_password": auth.internet_password_state()}
+    if len(password) > auth.MAX_PASSWORD_LENGTH:
+        raise HTTPException(400, f"At most {auth.MAX_PASSWORD_LENGTH} characters.")
     slots = payload.get("slots", 1)
     days = payload.get("days", 7)
     try:
@@ -461,6 +484,8 @@ async def access_set_password(request: Request, payload: dict[str, Any]) -> dict
     password = str(payload.get("password", ""))
     if password and len(password) < auth.MIN_PASSWORD_LENGTH:
         raise HTTPException(400, f"At least {auth.MIN_PASSWORD_LENGTH} characters.")
+    if len(password) > auth.MAX_PASSWORD_LENGTH:
+        raise HTTPException(400, f"At most {auth.MAX_PASSWORD_LENGTH} characters.")
     if not password:
         # No password left: back to the unconfigured state (auth.reset_access)
         # and loopback only from the next start. The running server is
@@ -468,16 +493,9 @@ async def access_set_password(request: Request, payload: dict[str, Any]) -> dict
         # the epoch bump signs every LAN session out.
         auth.reset_access()
         save_settings({"bind_host": "127.0.0.1"})
-        return {"ok": True, "password_set": False, "lan_open": False,
-                "bind_host_saved": "127.0.0.1"}
+        return {"ok": True, "password_set": False, "bind_host_saved": "127.0.0.1"}
     auth.set_password(password)
     return {"ok": True, "password_set": True}
-
-
-@router.post("/api/access/lan-open")
-async def access_lan_open(request: Request, payload: dict[str, Any]) -> dict:
-    auth.set_setting("lan_open", bool(payload.get("value", False)))
-    return {"ok": True, "lan_open": auth.lan_open()}
 
 
 @router.post("/api/network/bind")

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -43,20 +44,33 @@ def _read_json(path: Path) -> dict[str, Any]:
         return {}
 
 
+_NAME = re.compile(r"^[A-Za-z0-9_-]+$")
+
+
+def _service_dir(category: str, service_id: str) -> Path | None:
+    """services/<category>/<service_id>, or None for a name that could
+    point anywhere else ("..", a slash)."""
+    if not (_NAME.match(str(category)) and _NAME.match(str(service_id))):
+        return None
+    return SERVICES_DIR / category / service_id
+
+
 def user_config(category: str, service_id: str) -> dict[str, Any]:
     entry = _read_json(USER_CONFIG_FILE).get(f"{category}/{service_id}", {})
     return entry if isinstance(entry, dict) else {}
 
 
 def effective_config(category: str, service_id: str) -> dict[str, Any]:
-    manifest = _read_json(SERVICES_DIR / category / service_id / "manifest.json")
+    folder = _service_dir(category, service_id)
+    manifest = _read_json(folder / "manifest.json") if folder else {}
     config = dict(manifest.get("config", {}) or {})
     config.update(user_config(category, service_id))
     return config
 
 
 def set_user_config(category: str, service_id: str, values: dict[str, Any]) -> None:
-    if not (SERVICES_DIR / category / service_id / "manifest.json").is_file():
+    folder = _service_dir(category, service_id)
+    if folder is None or not (folder / "manifest.json").is_file():
         raise ValueError("Unknown service.")
     data = _read_json(USER_CONFIG_FILE)
     key = f"{category}/{service_id}"
@@ -77,8 +91,9 @@ def set_user_config(category: str, service_id: str, values: dict[str, Any]) -> N
 
 def load_module(category: str, service_id: str):
     """Import a service's module (fresh, unconfigured instance)."""
-    service_file = SERVICES_DIR / category / service_id / "service.py"
-    if not service_file.exists():
+    folder = _service_dir(category, service_id)
+    service_file = folder / "service.py" if folder else None
+    if service_file is None or not service_file.exists():
         return None
     module_name = f"shellwalk_service_{category}_{service_id}"
     spec = importlib.util.spec_from_file_location(module_name, service_file)

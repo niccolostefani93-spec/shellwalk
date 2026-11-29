@@ -453,11 +453,10 @@ dependency), so a forgotten password is a reset, not something anyone with
 read access to the `auth/` folder could read back directly.
 
 **Nothing listens beyond loopback unless something protects it.** At every
-start, `run.py` binds `0.0.0.0` only when a LAN password is set, a setup
-password is still valid, or "Allow the LAN with no password" is on. Otherwise
-it binds `127.0.0.1`, whatever `settings.json` or `--host` say, and prints why. "Allow the LAN with no password" is a distinct, explicit
-toggle for households that want that; it's not something an empty text field
-falls into by accident.
+start, `run.py` binds `0.0.0.0` only when a LAN password is set or a setup
+password is still valid. Otherwise it binds `127.0.0.1`, whatever
+`settings.json` or `--host` say, and prints why. There is no way to open the
+LAN without a password.
 
 Changing the password, or pressing **Sign out every device**, bumps a session
 epoch that invalidates every other signed-in browser immediately. The one
@@ -484,7 +483,7 @@ new one.
 
 Removing the LAN password in Settings › Access, or running
 `./shellwalk reset-auth`, returns to the unconfigured state: no password,
-"LAN with no password" off, every browser signed out, and `127.0.0.1` only
+every browser signed out, and `127.0.0.1` only
 from the next start. Devices enrolled with an internet password are kept;
 revoke them in Settings.
 

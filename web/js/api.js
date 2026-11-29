@@ -85,7 +85,6 @@ export const api = {
   backupUrl: () => "/api/update/backup",
   accessStatus: () => request("GET", "/api/access/status"),
   accessSetPassword: (password) => request("POST", "/api/access/password", { password }),
-  accessLanOpen: (value) => request("POST", "/api/access/lan-open", { value }),
   accessSetBind: (host) => request("POST", "/api/network/bind", { host }),
   accessLogoutEverywhere: () => request("POST", "/api/access/logout-everywhere", {}),
   accessUnblock: () => request("POST", "/api/access/unblock", {}),

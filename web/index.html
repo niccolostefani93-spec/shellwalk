@@ -9,11 +9,9 @@
 <title>Shellwalk</title>
 <link rel="icon" type="image/png" href="/static/img/favicon.png">
 <link rel="apple-touch-icon" href="/static/img/apple-touch-icon.png">
-<!-- Optional webfont. The app is fully usable without it: the stack falls back
-     to the platform's own monospace face, which matters when the host has no
-     internet or you are behind a captive portal. -->
-<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&display=swap"
-      rel="stylesheet" media="print" onload="this.media='all'">
+<!-- The webfont is served from here too, not from Google Fonts: the page
+     makes no request to anyone but this Shellwalk. -->
+<link rel="stylesheet" href="/static/vendor/fonts/jetbrains-mono.css">
 <!-- xterm is vendored, not pulled from a CDN: a self-hosted terminal should
      still open on a network that blocks everything except your tunnel. -->
 <link rel="stylesheet" href="/static/vendor/xterm.css">

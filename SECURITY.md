@@ -32,8 +32,8 @@ keep in mind what it is designed to protect, and what it is not:
   tunnel mode.
 - **On the LAN a password is required.** Requests from other machines need a
   session from the LAN password (or an enrolled device), and Shellwalk fails
-  closed: with no password set, nobody on the LAN gets in. The only way to
-  drop the password is a deliberate "allow the LAN with no password" switch.
+  closed: with no password set, nobody on the LAN gets in, and the server
+  does not even listen there.
   Login attempts are throttled and rate limited per IP. Cross-site requests
   and websockets from other origins are refused.
 - **Never expose Shellwalk directly to the internet.** Put it behind an

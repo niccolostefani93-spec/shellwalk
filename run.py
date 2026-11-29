@@ -415,17 +415,8 @@ def warn_about_exposure(host: str) -> None:
         auth_state = {}
     password_set = bool(auth_state.get("password_hash"))
     network = "your Tailscale network" if _is_tailnet(host) else "your LAN"
-    lan_open = bool(auth_state.get("lan_open"))
 
-    if lan_open:
-        print(
-            f"\n{RED}  Heads up{OFF}\n"
-            f"{DIM}  Binding to {host} puts this on {network}, and \u201cAllow the "
-            "LAN with no password\u201d is\n"
-            "  switched on in Settings \u203a Access. Anyone on your network "
-            f"gets a shell here, no password asked.{OFF}\n"
-        )
-    elif password_set:
+    if password_set:
         print(f"{DIM}  Bound to {host}. The LAN password in Settings \u203a "
               f"Access is required for anyone not on this machine.{OFF}\n")
     else:
@@ -661,7 +652,7 @@ def lan_exposure_allowed() -> bool:
         data = {}
     if not isinstance(data, dict):
         return False
-    if data.get("password_hash") or data.get("lan_open"):
+    if data.get("password_hash"):
         return True
     try:
         expires = float(data.get("bootstrap_expires_at", 0))
@@ -677,8 +668,7 @@ def effective_host(requested: str) -> str:
     """Never listen beyond this machine while nothing protects it there.
 
     Enforced here at every start, whatever settings.json or --host say: with
-    no LAN password, no live setup password and no deliberate lan_open, the
-    server binds to 127.0.0.1 and says so."""
+    no LAN password and no live setup password, the server binds to 127.0.0.1 and says so."""
     if requested in LOOPBACK_HOSTS or lan_exposure_allowed():
         return requested
     if requested in _refused_hosts:      # resolved more than once per start

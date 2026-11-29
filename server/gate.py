@@ -162,6 +162,51 @@ def _is_open(path: str) -> bool:
     return any(path == p or path.startswith(p + "/") for p in OPEN_PREFIXES)
 
 
+def _loopback_trusted(scope) -> bool:
+    return (_really_local(scope) and _bind_is_loopback_only()
+            and not auth.locked() and not auth.tunnel_mode())
+
+
+def _session_trusted(scope) -> bool:
+    session = auth.read_session(_cookies(scope))
+    if session is None:
+        return False
+    # A session issued via device enrollment carries that device's id
+    # (see auth_routes.py's /auth/login-internet) precisely so this
+    # check can happen: the session cookie alone must not outlive the
+    # device it came from. Older sessions issued before this existed
+    # have no device_id — they fall through to the device-cookie check
+    # instead, which enforces the same thing directly.
+    if session.get("via") == "bootstrap":
+        return False    # can only choose the first password (auth_routes.py)
+    if session.get("via") == "device":
+        rec = devices.get(session.get("device_id", ""))
+        return rec is not None and not rec.get("revoked")
+    return True
+
+
+def trusted_device(scope) -> str | None:
+    """The live enrolled device this request comes from, if any, read
+    without rotating its token (unlike the gate itself)."""
+    cookies = _cookies(scope)
+    session = auth.read_session(cookies)
+    if session and session.get("via") == "device":
+        rec = devices.get(session.get("device_id", ""))
+        if rec is not None and not rec.get("revoked"):
+            return session["device_id"]
+    dev = devices.read_cookie(cookies)
+    if dev is not None and devices.peek(dev["device_id"], dev["token"]):
+        return dev["device_id"]
+    return None
+
+
+def is_trusted(scope) -> bool:
+    """The gate's answer for this request, with no side effect: for routes
+    under the open /auth prefix that must act only for a signed-in caller."""
+    return (_loopback_trusted(scope) or _session_trusted(scope)
+            or trusted_device(scope) is not None)
+
+
 def _evaluate(scope) -> tuple[bool, str | None]:
     """Returns (trusted, extra_set_cookie_header).
 
@@ -169,26 +214,8 @@ def _evaluate(scope) -> tuple[bool, str | None]:
     rotated token (grant) or a dead one (revoked/reuse) both need the
     client's cookie updated, whether or not the request itself ends up
     trusted."""
-    if (_really_local(scope) and _bind_is_loopback_only()
-            and not auth.locked() and not auth.tunnel_mode()):
+    if _loopback_trusted(scope) or _session_trusted(scope):
         return True, None
-
-    session = auth.read_session(_cookies(scope))
-    if session is not None:
-        # A session issued via device enrollment carries that device's id
-        # (see auth_routes.py's /auth/login-internet) precisely so this
-        # check can happen: the session cookie alone must not outlive the
-        # device it came from. Older sessions issued before this existed
-        # have no device_id — they fall through to the device-cookie check
-        # below instead, which enforces the same thing directly.
-        if session.get("via") == "bootstrap":
-            pass        # can only choose the first password (auth_routes.py)
-        elif session.get("via") == "device":
-            rec = devices.get(session.get("device_id", ""))
-            if rec is not None and not rec.get("revoked"):
-                return True, None
-        else:
-            return True, None
 
     dev = devices.read_cookie(_cookies(scope))
     if dev is not None:
@@ -225,6 +252,31 @@ class _RotatingSend:
         await self._send(message)
 
 
+class _SecurityHeaders:
+    """Adds the headers every HTTP response here should carry, unless the
+    route set its own: no framing by other sites (clickjacking), no MIME
+    sniffing, and no full URL in the Referer of links leaving the app
+    (none at all from /auth, whose URLs may carry a token)."""
+
+    def __init__(self, send, path: str):
+        self._send = send
+        self._extra = [
+            (b"x-content-type-options", b"nosniff"),
+            (b"x-frame-options", b"DENY"),
+            (b"referrer-policy",
+             b"no-referrer" if path == "/auth" or path.startswith("/auth/")
+             else b"same-origin"),
+        ]
+
+    async def __call__(self, message) -> None:
+        if message["type"] == "http.response.start":
+            headers = list(message.get("headers", []))
+            present = {name.lower() for name, _ in headers}
+            headers += [(n, v) for n, v in self._extra if n not in present]
+            message = {**message, "headers": headers}
+        await self._send(message)
+
+
 class GateMiddleware:
     """Raw ASGI middleware — BaseHTTPMiddleware cannot see websockets."""
 
@@ -237,6 +289,8 @@ class GateMiddleware:
             return
 
         path = scope.get("path", "")
+        if scope["type"] == "http":
+            send = _SecurityHeaders(send, path)
         if path == assist.ENDPOINT:
             # Reached only from a shell on this machine, never from a browser:
             # loopback AND the token derived for that shell, no cookie.

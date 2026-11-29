@@ -27,9 +27,30 @@ def render(template: str, ctx: dict[str, Any], quote: bool = True) -> tuple[str,
             missing.append(key)
             return match.group(0)
         value = str(ctx[key])
-        return shlex.quote(value) if quote else value
+        return shell_quote(value) if quote else value
 
     return PLACEHOLDER.sub(replace, template), missing
+
+
+_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+
+
+def shell_quote(value: str) -> str:
+    """shlex.quote, except for a value holding control characters (a file
+    name may): those are written as bash $'...' escapes, so what reaches the
+    terminal is printable text and bash rebuilds the real name itself. Typed
+    raw, a Ctrl-C or Enter inside a name would act on the command line."""
+    if not _CONTROL.search(value):
+        return shlex.quote(value)
+    out = []
+    for char in value:
+        if char in "\\'":
+            out.append("\\" + char)
+        elif _CONTROL.match(char):
+            out.append(f"\\x{ord(char):02x}" if ord(char) < 0x80 else f"\\u{ord(char):04x}")
+        else:
+            out.append(char)
+    return "$'" + "".join(out) + "'"
 
 
 def placeholders(template: str) -> set[str]:

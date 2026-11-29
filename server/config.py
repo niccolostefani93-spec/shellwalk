@@ -74,9 +74,22 @@ BROWSER_NATIVE: dict[str, str] = {
     ".m4v": "video/mp4",
 }
 
-# Rendered inline only inside a sandboxed frame/tab: these execute script on
-# our own origin otherwise, and our origin owns a root shell.
-SANDBOX_INLINE = {".html", ".htm", ".xhtml", ".svg"}
+# The only types /api/file shows inline as they are: none of them can run
+# script. Everything else (HTML, SVG, any XML, whatever the system's MIME
+# table says about an unknown extension) is shown under a CSP sandbox, since
+# script on our own origin could drive the shell. An allowlist, so a type
+# nobody thought of falls on the safe side.
+SAFE_INLINE_TYPES = {
+    "text/plain", "application/json", "application/pdf",
+    "image/jpeg", "image/png", "image/gif", "image/webp", "image/bmp",
+    "image/x-icon", "image/vnd.microsoft.icon", "image/avif",
+}
+SAFE_INLINE_PREFIXES = ("audio/", "video/")
+
+
+def inline_is_safe(media_type: str) -> bool:
+    base = media_type.split(";", 1)[0].strip().lower()
+    return base in SAFE_INLINE_TYPES or base.startswith(SAFE_INLINE_PREFIXES)
 
 # --------------------------------------------------------------- file handlers
 #

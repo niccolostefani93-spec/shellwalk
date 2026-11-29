@@ -543,7 +543,7 @@ def setup(argv: list[str]) -> int:
         auth.set_tunnel_mode(False)
 
     setup_password = None
-    if lan and not auth.password_is_set() and not auth.lan_open():
+    if lan and not auth.password_is_set():
         setup_password = auth.issue_bootstrap_password()
     elif not lan:
         auth.clear_bootstrap_password()      # nothing on the LAN to sign in to
@@ -628,9 +628,6 @@ def _summary(mode: str, bind: str, port: int, setup_password: str | None) -> Non
             "./shellwalk setup again.", DIM)
     elif auth.password_is_set():
         say(f"  Sign in from {where} with your password.", DIM)
-    elif auth.lan_open():
-        say("  “LAN without a password” is on (Settings › Access): "
-            f"anyone on {where} gets a shell here.", RED)
     say()
     if shutil.which("ufw"):
         rule = (f"sudo ufw allow in on tailscale0 to any port {port} proto tcp"
@@ -683,8 +680,8 @@ def reset_auth(argv: list[str]) -> int:
     args = parser.parse_args(argv)
 
     say()
-    say("  This removes the password, switches off “LAN without a password”,", BOLD)
-    say("  signs out every browser, and makes Shellwalk listen on this machine only.")
+    say("  This removes the password, signs out every browser, and makes", BOLD)
+    say("  Shellwalk listen on this machine only.")
     say("  Devices enrolled with an internet password are kept (revoke them in Settings).", DIM)
     if not args.yes:
         if not sys.stdin.isatty():
@@ -727,8 +724,6 @@ def status(argv: list[str]) -> int:
     if auth.bootstrap_active():
         expires = time.strftime("%H:%M", time.localtime(auth.bootstrap_expires_at()))
         say(f"  Setup pass.  active until {expires}")
-    if auth.lan_open():
-        say("  LAN open     yes: no password asked on the LAN", RED)
     say(f"  Tunnel mode  {'on: 127.0.0.1 must sign in too' if auth.tunnel_mode() else 'off: 127.0.0.1 is trusted'}")
     if systemd_present():
         say(f"  Autostart    {'on' if autostart_enabled() else 'off'}"

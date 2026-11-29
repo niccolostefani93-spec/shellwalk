@@ -32,8 +32,7 @@ export function tabAccess(ctx) {
         const ok = await confirm({
           title: "Remove the LAN password?",
           message: "This returns Shellwalk to its unconfigured state: other " +
-                    "devices are signed out, \u201cLAN without a password\u201d is " +
-                    "switched off, and from the next restart it listens on this " +
+                    "devices are signed out, and from the next restart it listens on this " +
                     "machine only. Run ./shellwalk setup to open it to the LAN again.",
           confirmLabel: "Remove it", danger: true,
         });
@@ -44,29 +43,6 @@ export function tabAccess(ctx) {
         toast(value ? "Saved. Other signed-in devices were signed out."
                     : "Removed. Back to this machine only.", "success");
         passwordInput.value = "";
-        render();
-      } catch (error) { toast(error.message, "error"); }
-    });
-
-    const lanOpenToggle = el("button", {
-      class: "btn", text: status.lan_open ? "On" : "Off",
-      "aria-pressed": String(status.lan_open),
-    });
-    lanOpenToggle.addEventListener("click", async () => {
-      const next = !status.lan_open;
-      if (next) {
-        const ok = await confirm({
-          title: "Allow the LAN without a password?",
-          message: "Anyone on your network gets a shell on this machine, no " +
-                    "password asked. The password stays saved and takes over " +
-                    "again the moment you switch this off.",
-          confirmLabel: "Allow it", danger: true,
-        });
-        if (!ok) return;
-      }
-      try {
-        const result = await api.accessLanOpen(next);
-        toast(result.lan_open ? "LAN is open." : "LAN password re-enabled.", "success");
         render();
       } catch (error) { toast(error.message, "error"); }
     });
@@ -395,10 +371,6 @@ export function tabAccess(ctx) {
         el("span", { class: "field-label", text: "LAN password" }),
         passwordInput, saveButton,
         el("div", { class: "field-note" }, [bindNote]),
-      ]),
-      el("div", { class: "field" }, [
-        el("span", { class: "field-label", text: "Allow the LAN with no password" }),
-        lanOpenToggle,
       ]),
       recoveryRow,
       el("div", { class: "field", style: "margin-top:6px;" }, [logoutEverywhereButton]),

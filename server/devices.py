@@ -32,6 +32,7 @@ downstream of it to take down too.
 from __future__ import annotations
 
 import hashlib
+import hmac
 import secrets
 import time
 from typing import Any
@@ -128,6 +129,16 @@ def rename(device_id: str, label: str) -> bool:
 
 # ------------------------------------------------------------------ grant
 
+def peek(device_id: str, token: str) -> bool:
+    """Would try_grant() trust this token? Changes nothing."""
+    rec = _read().get(device_id)
+    if not rec or rec.get("revoked"):
+        return False
+    h = _hash(token)
+    return (hmac.compare_digest(h, rec["cur"])
+            or bool(rec.get("prev")) and hmac.compare_digest(h, rec["prev"]))
+
+
 def try_grant(device_id: str, token: str) -> tuple[str, str | None]:
     """("ok", None)        trusted, nothing to change on the client
        ("ok", new_token)   trusted, caller must set the new device cookie
@@ -142,7 +153,7 @@ def try_grant(device_id: str, token: str) -> tuple[str, str | None]:
     h = _hash(token)
     now = time.time()
 
-    if h == rec["cur"]:
+    if hmac.compare_digest(h, rec["cur"]):
         if now - rec["rotated"] < ROTATE_COOLDOWN:
             rec["last_seen"] = now
             _write(data)
@@ -154,7 +165,7 @@ def try_grant(device_id: str, token: str) -> tuple[str, str | None]:
         _write(data)
         return "ok", new_token
 
-    if rec.get("prev") and h == rec["prev"]:
+    if rec.get("prev") and hmac.compare_digest(h, rec["prev"]):
         rec["last_seen"] = now
         _write(data)
         return "ok", None

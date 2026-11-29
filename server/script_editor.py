@@ -56,6 +56,7 @@ EDITABLE: dict[str, type] = {
 STYLES = ("default", "info", "warning", "danger")
 ID_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_]{0,47}$")
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024
+MAX_EXTRACTED_BYTES = 50 * 1024 * 1024    # a zip bomb stops here
 
 
 class ScriptError(Exception):
@@ -176,6 +177,8 @@ def _write_code(folder: Path, filename: str, data: bytes) -> None:
             archive = zipfile.ZipFile(io.BytesIO(data))
         except zipfile.BadZipFile:
             raise ScriptError("That doesn't look like a valid zip file.")
+        if sum(member.file_size for member in archive.infolist()) > MAX_EXTRACTED_BYTES:
+            raise ScriptError("That zip unpacks to more than 50 MB.")
         root = folder.resolve()
         for member in archive.infolist():
             member_path = (folder / member.filename).resolve()

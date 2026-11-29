@@ -22,7 +22,7 @@ from . import (assist, auth, auth_routes, command_editor, components, fsview,
                menu_editor, script_editor, services, update_plan)
 from .gate import GateMiddleware
 from .config import (BROWSER_NATIVE, DEFAULT_FILE_ICONS, DEFAULT_HANDLERS, DATA_DIR, DATA_HOME, FAVORITES_FILE,
-                     ROOT, VERSION, SANDBOX_INLINE, WEB_DIR, SettingsError, load_settings,
+                     ROOT, VERSION, WEB_DIR, inline_is_safe, SettingsError, load_settings,
                      save_settings)
 from .pty_session import (TmuxViewer, registry, tmux_available, tmux_has, tmux_history,
                           tmux_sessions)
@@ -45,7 +45,7 @@ async def _rotate_local_token() -> None:
     import sys
     if sys.stdout.isatty():
         print(f"\n  \033[38;5;179mShellwalk {VERSION}\033[0m is up. Signed out? This link "
-              f"signs you back in from this machine, no password:")
+              f"signs you back in from this machine, once, no password:")
         print(f"      http://127.0.0.1:{port}/auth/local?token={token}\n", flush=True)
     else:
         # A service: stdout goes to the journal, and a secret has no place in
@@ -409,10 +409,11 @@ async def api_file(path: str) -> Response:
     # system's MIME table before giving up and calling it text.
     media_type = (BROWSER_NATIVE.get(ext) or mimetypes.guess_type(target.name)[0]
                   or "text/plain; charset=utf-8")
-    headers = {"Content-Disposition": _disposition("inline", target.name)}
-    if ext in SANDBOX_INLINE:
-        # This origin can open a root shell. Never let a previewed .html or
-        # .svg run script against it.
+    headers = {"Content-Disposition": _disposition("inline", target.name),
+               "X-Content-Type-Options": "nosniff"}
+    if not inline_is_safe(media_type):
+        # This origin can open a root shell. Never let a previewed .html,
+        # .svg or .xml (or anything else that might hold script) run it here.
         headers["Content-Security-Policy"] = "sandbox; default-src 'none'; img-src data: blob:"
     return FileResponse(target, media_type=media_type, headers=headers)
 

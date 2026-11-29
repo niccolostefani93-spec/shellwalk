@@ -22,6 +22,7 @@ import fcntl
 import hashlib
 import os
 import pty
+import re
 import signal
 import shutil
 import struct
@@ -252,6 +253,26 @@ def shell_argv(shell: str) -> list[str]:
     return [shell, "-i"]
 
 
+# Bytes the terminal acts on rather than types: Ctrl-C and Ctrl-U wipe the
+# line, Enter runs it, ESC starts readline commands. Quoting cannot protect
+# against them, because the tty and readline see them before bash parses
+# anything. Linux file names may contain every one of them, and so may a
+# shellwalk-paste: link printed by any program. Tab stays allowed. A newline
+# only when the text runs anyway (a multi-line saved command): otherwise it
+# would run the first line before you pressed Enter.
+_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+
+
+def unsafe_text(text: str, execute: bool) -> str:
+    """Why `text` must not be typed into a shell, or "" when it may."""
+    if _CONTROL.search(text):
+        return "Refused: the text contains terminal control characters."
+    if "\n" in text and not execute:
+        return ("Refused: multi-line text would run before you press Enter. "
+                "Paste it instead, or set the command to run.")
+    return ""
+
+
 class PtySession:
     def __init__(
         self,
@@ -427,6 +448,9 @@ class PtySession:
         """
         if not self.alive:
             return False, "The shell has exited. Open a new session."
+        refused = unsafe_text(text, execute)
+        if refused:
+            return False, refused
         if require_idle and not self.is_idle():
             running = self.foreground_command() or "a program"
             return False, f"Terminal is busy running {running}. Exit it first."

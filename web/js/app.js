@@ -1103,10 +1103,24 @@ async function inject(text, execute = false, options = {}) {
 /** Navigation always runs: the folder panel has to follow the shell. */
 const goTo = (path) => inject(`cd ${shellQuote(path)}`, true);
 
+// Same rule as server/templating.py's shell_quote(): a name holding control
+// characters goes out as bash $'...' escapes, never as raw bytes the
+// terminal would act on (Ctrl-C, Enter, ESC).
+const CONTROL_CHARS = /[\x00-\x1f\x7f-\x9f]/;
+
 function shellQuote(value) {
-  return /^[A-Za-z0-9_@%+=:,./-]+$/.test(value)
-    ? value
-    : `'${value.replace(/'/g, `'\\''`)}'`;
+  if (/^[A-Za-z0-9_@%+=:,./-]+$/.test(value)) return value;
+  if (!CONTROL_CHARS.test(value)) return `'${value.replace(/'/g, `'\\''`)}'`;
+  let out = "";
+  for (const char of value) {
+    const code = char.codePointAt(0);
+    if (char === "\\" || char === "'") out += `\\${char}`;
+    else if (CONTROL_CHARS.test(char)) {
+      out += code < 0x80 ? `\\x${code.toString(16).padStart(2, "0")}`
+                         : `\\u${code.toString(16).padStart(4, "0")}`;
+    } else out += char;
+  }
+  return `$'${out}'`;
 }
 
 // -------------------------------------------------------------- control socket
@@ -1401,7 +1415,8 @@ async function runBuiltin(name, ctx) {
         title: "Sign out",
         message: passwordSet
           ? "Signs you out. The next visit — from this device or the LAN — " +
-            "will need the password."
+            "will need the password. A device enrolled with an internet " +
+            "password is removed, and needs a new internet password to come back."
           : "This machine currently needs no password for its own local " +
             "access. Signing out means the next visit, even from this " +
             "device, will need either a LAN password (set one first, in " +
