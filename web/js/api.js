@@ -41,6 +41,8 @@ export const api = {
   sessionClose: (session) => request("POST", "/api/session/close", { session }),
   workspace: () => request("GET", "/api/workspace"),
   sessionTitle: (session, title) => request("POST", "/api/session/title", { session, title }),
+  sessionText: (session, lines = 500) =>
+    request("GET", `/api/session/text?${query({ session, lines })}`),
   sessions: () => request("GET", "/api/sessions"),
   sessionAdopt: (session) => request("POST", "/api/sessions/adopt", { session }),
   invoke: (surface, id, ctx) => request("POST", "/api/invoke", { surface, id, ctx }),

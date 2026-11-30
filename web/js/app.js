@@ -686,9 +686,14 @@ function enableTouchScroll(host) {
     return (row && row.offsetHeight) || 17;
   };
 
-  const fire = (target, init) => target.dispatchEvent(new WheelEvent("wheel", {
-    ...init, bubbles: true, cancelable: true,
-  }));
+  const fire = (target, init) => {
+    const rect = target.getBoundingClientRect();
+    target.dispatchEvent(new WheelEvent("wheel", {
+      clientX: rect.left + rect.width / 2,
+      clientY: rect.top + rect.height / 2,
+      ...init, bubbles: true, cancelable: true,
+    }));
+  };
 
   const wheel = (deltaY) => {
     const target = host.querySelector(".xterm-screen") || host.querySelector(".xterm");
@@ -1381,9 +1386,17 @@ async function runBuiltin(name, ctx) {
       if (text) terminal.paste(text);
       break;
     }
-    case "select_text":
-      selectTextSheet(terminal.recentText());
+    case "select_text": {
+      let text = null;
+      if (terminal && terminal.sessionId) {
+        try {
+          const result = await api.sessionText(terminal.sessionId);
+          if (typeof result.text === "string") text = result.text;
+        } catch { /* fall back to browser buffer */ }
+      }
+      selectTextSheet(text ?? terminal.recentText());
       break;
+    }
     case "paste_image":
       await pasteImage(ctx.cwd || state.cwd);
       break;

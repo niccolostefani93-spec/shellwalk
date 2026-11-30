@@ -724,3 +724,65 @@ def test_settings_password_has_a_minimum_length():
         asyncio.run(access_set_password(None, {"password": "x" * (auth.MIN_PASSWORD_LENGTH - 1)}))
     assert error.value.status_code == 400
     assert asyncio.run(access_set_password(None, {"password": "x" * auth.MIN_PASSWORD_LENGTH}))["ok"]
+
+
+def test_tmux_uses_alt_screen_mouse_and_exits_copy_mode_on_input():
+    """Shells kept in tmux must run in the alternate screen with mouse enabled
+    (so tmux owns scrollback cleanly), expose clean plain text for Select text,
+    and exit copy-mode automatically when typing or injecting a command."""
+    import shutil
+    import subprocess
+    import pytest
+    from server import pty_session
+    from server.main import _MOUSE_INPUT, _TERM_REPLY
+
+    if not shutil.which("tmux"):
+        pytest.skip("tmux not installed")
+
+    # Sanity-check input classifiers used to keep mouse scrolling in copy-mode
+    # while exiting copy-mode on typed keys.
+    assert _MOUSE_INPUT.match(b"\x1b[<64;10;5M")
+    assert _MOUSE_INPUT.match(b"\x1b[<65;10;5M\x1b[<65;10;5M")
+    assert not _MOUSE_INPUT.match(b"ls\r")
+    assert _TERM_REPLY.match(b"\x1b[?1;2c")
+    assert not _TERM_REPLY.match(b"hello")
+
+    session = PtySession(shell="/bin/bash", cwd="/tmp", use_tmux=True)
+    viewer = None
+    try:
+        deadline = time.time() + 5
+        while not pty_session.tmux_has(session.id) and time.time() < deadline:
+            drain(session, 0.1)
+
+        viewer = pty_session.TmuxViewer(session.id, 20, 60)
+        init_out = drain(viewer, 0.8)
+        assert b"?1049h" in init_out, "tmux should enter the alternate screen"
+        assert b"?1000h" in init_out and b"?1006h" in init_out, "tmux should enable SGR mouse"
+
+        # Produce more lines than the viewport so scrollback is populated.
+        viewer.write(b"seq -f 'SWLINE_%03g' 1 40\r")
+        drain(viewer, 0.8)
+
+        plain = pty_session.tmux_plain_text(session.id, lines=200)
+        assert plain is not None and "SWLINE_001" in plain and "SWLINE_040" in plain
+
+        # Wheel-up enters tmux copy-mode; cancel exits it cleanly.
+        viewer.write(b"\x1b[<64;5;5M")
+        drain(viewer, 0.3)
+        in_mode = lambda: pty_session._tmux(
+            "display-message", "-p", "-t", f"={pty_session.tmux_name(session.id)}:",
+            "#{pane_in_mode}",
+        ).stdout.strip()
+        assert in_mode() == "1"
+
+        # Injecting while scrolled must exit copy-mode so the command runs.
+        session.tmux_scrolled = True
+        ok, reason = session.inject("echo AFTER_SCROLL_OK", execute=True, require_idle=False)
+        assert ok, reason
+        assert in_mode() == "0"
+        assert b"AFTER_SCROLL_OK" in drain(viewer, 1.0)
+    finally:
+        if viewer is not None:
+            viewer.close()
+        session.close()
+        subprocess.run(["tmux", "-L", pty_session.TMUX_SOCKET, "kill-server"], capture_output=True)

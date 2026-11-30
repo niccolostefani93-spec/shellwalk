@@ -83,6 +83,21 @@ export class TerminalSurface {
     this.term.loadAddon(this.fit);
     this.term.loadAddon(new WebLinksAddon());
     this.term.open(this.host);
+    // OSC 52: let tmux mouse-drag selection (and programs like vim) copy text
+    // to the browser clipboard. Queries ("?") are ignored so output can never
+    // read the user's clipboard.
+    this.term.parser.registerOscHandler(52, (data) => {
+      const sep = data.indexOf(";");
+      if (sep < 0) return true;
+      const encoded = data.slice(sep + 1);
+      if (!encoded || encoded === "?") return true;
+      try {
+        const bytes = Uint8Array.from(atob(encoded), (c) => c.charCodeAt(0));
+        const text = new TextDecoder().decode(bytes);
+        if (text) copyToClipboard(text, { fallbackSheet: false });
+      } catch { /* malformed base64 */ }
+      return true;
+    });
     // Ctrl-Shift-C copies the selection, as in a desktop terminal. Without
     // this the browser takes the key (Chrome opens DevTools) and Ctrl-C goes
     // to the program as an interrupt. Tip: when a program grabs the mouse

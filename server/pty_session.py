@@ -135,6 +135,38 @@ def tmux_history(session_id: str, lines: int = 3000) -> bytes:
     return (text.replace("\n", "\x1b[0m\r\n") + "\x1b[0m\r\n").encode()
 
 
+def tmux_plain_text(session_id: str, lines: int = 500) -> str | None:
+    """Recent output from a tmux pane (scrollback + visible screen) as plain
+    text with wrapped rows rejoined, for the Select text sheet."""
+    try:
+        result = _tmux("capture-pane", "-p", "-J", "-S", f"-{lines}",
+                       "-t", f"={tmux_name(session_id)}:", timeout=2.0)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if result.returncode != 0:
+        return None
+    return result.stdout.rstrip()
+
+
+def tmux_cancel_copy_mode(session_id: str) -> None:
+    """Exit tmux copy-mode if active (no-op otherwise), so typing never gets
+    swallowed after scrolling back through history."""
+    try:
+        _tmux("copy-mode", "-q", "-t", f"={tmux_name(session_id)}:", timeout=1.0)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
+def tmux_reload_config() -> None:
+    """Apply the current tmux.conf to an already-running Shellwalk tmux server."""
+    if not tmux_available():
+        return
+    try:
+        _tmux("source-file", str(TMUX_CONF), timeout=2.0)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
 def _set_winsize(fd: int, rows: int, cols: int) -> None:
     try:
         fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
@@ -303,6 +335,9 @@ class PtySession:
         # With tmux, the shell is not our child but runs in a tmux pane:
         # its pid, once tmux reports it (see shell_pid()).
         self._pane_pid: int | None = None
+        # True after a browser scrolls in tmux (which may have entered
+        # copy-mode); cleared on the next keyboard input after cancelling it.
+        self.tmux_scrolled = False
         # Without tmux: each browser's terminal size, and whose size the PTY has.
         self._client_sizes: dict[object, tuple[int, int]] = {}
         self._size_owner: object | None = None
@@ -454,6 +489,9 @@ class PtySession:
         if require_idle and not self.is_idle():
             running = self.foreground_command() or "a program"
             return False, f"Terminal is busy running {running}. Exit it first."
+        if self.tmux and self.tmux_scrolled:
+            tmux_cancel_copy_mode(self.id)
+            self.tmux_scrolled = False
         payload = b""
         if clear_line:
             payload += CTRL_U

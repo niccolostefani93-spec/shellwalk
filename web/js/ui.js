@@ -46,7 +46,7 @@ export function toast(message, level = "info", ms = 4200) {
  * Step 3 is not an error state. It is the answer when the browser will not
  * hand the clipboard to an http origin, and it always works.
  */
-export async function copyToClipboard(text, { label = "Copied." } = {}) {
+export async function copyToClipboard(text, { label = "Copied.", fallbackSheet = true } = {}) {
   if (!text) {
     toast("Nothing to copy.", "warning");
     return false;
@@ -63,7 +63,7 @@ export async function copyToClipboard(text, { label = "Copied." } = {}) {
     toast(label, "success", 1600);
     return true;
   }
-  copySheet(text);
+  if (fallbackSheet) copySheet(text);
   return false;
 }
 

@@ -5,6 +5,7 @@ import asyncio
 import json
 import mimetypes
 import os
+import re
 import tempfile
 import time
 import zipfile
@@ -24,8 +25,8 @@ from .gate import GateMiddleware
 from .config import (BROWSER_NATIVE, DEFAULT_FILE_ICONS, DEFAULT_HANDLERS, DATA_DIR, DATA_HOME, FAVORITES_FILE,
                      ROOT, VERSION, WEB_DIR, inline_is_safe, SettingsError, load_settings,
                      save_settings)
-from .pty_session import (TmuxViewer, registry, tmux_available, tmux_has, tmux_history,
-                          tmux_sessions)
+from .pty_session import (TmuxViewer, registry, tmux_available, tmux_cancel_copy_mode,
+                          tmux_has, tmux_plain_text, tmux_reload_config, tmux_sessions)
 from .templating import render
 
 app = FastAPI(title="Shellwalk", docs_url=None, redoc_url=None)
@@ -62,6 +63,14 @@ async def _migrate_command_overrides() -> None:
     no-op forever after. See command_editor.migrate_legacy_overrides().
     """
     command_editor.migrate_legacy_overrides()
+    tmux_reload_config()
+
+
+# SGR (1006) and X10/VT200 mouse reports forwarded from xterm.js to tmux.
+_MOUSE_INPUT = re.compile(rb"^(?:\x1b\[<[0-9;]+[Mm]|\x1b\[M[\x00-\xff]{3})+$")
+# Automatic terminal query replies (DA1, DA2, CPR, OSC) from xterm.js.
+_TERM_REPLY = re.compile(rb"^(?:\x1b\[[?>]?[0-9;]*[cR]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\))+$")
+_COPY_MODE_NAV = {b"\x1b[5~", b"\x1b[6~"}  # PageUp, PageDown
 
 
 # --------------------------------------------------------------- security hook
@@ -129,10 +138,8 @@ async def terminal_socket(ws: WebSocket, session: str | None = Query(None)) -> N
     await ws.send_json({"type": "session", "id": pty_session.id, "resumed": resumed,
                         "title": pty_session.title})
     if pty_session.tmux:
-        history = tmux_history(pty_session.id)
-        if history:
-            # Then push it all above the screen, which tmux redraws on attach.
-            await ws.send_bytes(history + b"\r\n" * rows)
+        # tmux runs in the alternate screen with mouse on, so tmux itself holds
+        # and scrolls the full history cleanly without corrupting xterm's buffer.
         viewer = TmuxViewer(pty_session.id, rows, cols)
         pty_session.resize(rows, cols)
         viewer.start(loop, on_output, on_exit=lambda: on_output(b""))
@@ -165,6 +172,14 @@ async def terminal_socket(ws: WebSocket, session: str | None = Query(None)) -> N
             # so text the app types into it (a panel action) does not pull
             # the pane to another device's size.
             pty_session.resize(*size)
+            if _MOUSE_INPUT.match(data):
+                # Wheel-up or mouse drag can enter tmux copy-mode; remember so
+                # the next typed key exits copy-mode instead of being swallowed.
+                pty_session.tmux_scrolled = True
+            elif data not in _COPY_MODE_NAV and not _TERM_REPLY.match(data):
+                if pty_session.tmux_scrolled:
+                    tmux_cancel_copy_mode(pty_session.id)
+                    pty_session.tmux_scrolled = False
             viewer.write(data)
         else:
             pty_session.client_input(ws)
@@ -690,6 +705,17 @@ async def session_title(payload: dict[str, Any]) -> dict[str, Any]:
     title = str(payload.get("title", "")).strip()[:40]
     pty_session.title = title or None
     return {"ok": True}
+
+
+@app.get("/api/session/text")
+async def session_text(session: str, lines: int = 500) -> dict[str, Any]:
+    """Recent plain-text output of a tmux shell (scrollback + visible screen),
+    for the Select text sheet when tmux owns scrollback in the alternate screen."""
+    pty_session = registry.get(session)
+    if pty_session is None or not pty_session.tmux:
+        return {"text": None}
+    clamped = max(1, min(lines, 3000))
+    return {"text": tmux_plain_text(pty_session.id, lines=clamped)}
 
 
 @app.post("/api/sessions/adopt")
