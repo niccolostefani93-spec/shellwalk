@@ -317,7 +317,7 @@ them; if a row is wrong, please open an issue.
 | Shells carry on across devices | yes | depends on setup | yes | no | yes |
 | Made for a phone | extra key row, long-press menus | basic | not really | partly | yes, it is a phone app |
 | What you install on the client | nothing, a browser | nothing | nothing | nothing | an app on every device |
-| Footprint on the server | about 95 MB RAM, Python | small | heavy | moderate | none beyond sshd |
+| Footprint on the server | about 65 MB RAM, Python | small | heavy | moderate | none beyond sshd |
 
 If you want a terminal in a tab, ttyd is smaller and older and you should use it.
 If you want a whole IDE, use code-server. If you want to administer the system
