@@ -351,7 +351,7 @@ export function confirm({ title, message, confirmLabel = "Confirm", danger = tru
     sheet({
       title,
       narrow: true,
-      body: sheetBody([el("p", { text: message, style: "margin:0;color:var(--ink-dim)" })]),
+      body: sheetBody([el("p", { text: message, style: "margin:0;color:var(--ink-dim);white-space:pre-line" })]),
       footer: sheetFoot([
         el("button", { class: "btn", text: "Cancel", onClick: () => finish(false) }),
         el("button", {

@@ -519,7 +519,11 @@ function wireDragAndDrop() {
 
   const isFileDrag = (event) => Array.from(event.dataTransfer?.types || []).includes("Files");
   const PATH_TYPE = "application/x-shellwalk-path";
-  const isPathDrag = (event) => Array.from(event.dataTransfer?.types || []).includes(PATH_TYPE);
+  const PATHS_TYPE = "application/x-shellwalk-paths";  // a multiple selection, JSON
+  const isPathDrag = (event) => {
+    const types = Array.from(event.dataTransfer?.types || []);
+    return types.includes(PATH_TYPE) || types.includes(PATHS_TYPE);
+  };
   const overTerminal = (event) => event.target instanceof Node && dom.terminalWrap.contains(event.target);
 
   // An entry from the folder panel dropped on the terminal types its path at
@@ -538,13 +542,15 @@ function wireDragAndDrop() {
     if (!isPathDrag(event)) return;
     event.preventDefault();
     if (!overTerminal(event) || !terminal) return;
-    const path = event.dataTransfer.getData(PATH_TYPE);
-    if (path) terminal.sendInput(`${shellQuote(path)} `);
+    let paths = [];
+    try { paths = JSON.parse(event.dataTransfer.getData(PATHS_TYPE) || "[]"); } catch { /* none */ }
+    if (!paths.length) paths = [event.dataTransfer.getData(PATH_TYPE)].filter(Boolean);
+    if (paths.length) terminal.sendInput(`${paths.map(shellQuote).join(" ")} `);
     terminal.focus();
   });
   const folderUnder = (event) => {
     const node = event.target instanceof Element ? event.target.closest("[data-drop-dir]") : null;
-    return node && dom.panel.contains(node) ? node : null;
+    return node && (dom.panel.contains(node) || dom.crumbs.contains(node)) ? node : null;
   };
   const mark = (node) => {
     if (marked === node) return;
@@ -1449,6 +1455,30 @@ async function runBuiltin(name, ctx) {
   }
 }
 
+/**
+ * Download each entry as its own file (a folder as a zip). Started a moment
+ * apart: browsers drop downloads that start in the same instant, and Chrome
+ * asks once whether this site may download several files.
+ */
+async function downloadEach(entries) {
+  for (const [index, entry] of entries.entries()) {
+    if (index) await new Promise((resolve) => setTimeout(resolve, 250));
+    const link = el("a", { href: api.downloadUrl(entry.path), download: "", style: "display:none" });
+    document.body.append(link);
+    link.click();
+    link.remove();
+  }
+}
+
+function downloadAsZip(entries) {
+  const dir = entries[0].path.replace(/\/[^/]*$/, "") || "/";
+  const link = el("a", { href: api.downloadManyUrl(dir, entries.map((entry) => entry.name)),
+                         download: "", style: "display:none" });
+  document.body.append(link);
+  link.click();
+  link.remove();
+}
+
 // Clipboard access is handled in ui.js, which falls back to a selectable
 // sheet when the browser refuses an http origin. See copyToClipboard().
 const copyText = (text) => copyToClipboard(text);
@@ -1572,6 +1602,108 @@ function matches(component, entry, scope) {
   return true;
 }
 
+/** The context of one entry, as the file_entry commands see it. */
+function entryContext(entry) {
+  return {
+    file_name: entry.name,
+    file_path: entry.path,
+    // Rename writes back into the same folder, so it needs the parent as
+    // its own value: the shell's cwd is not necessarily the file's home.
+    file_dir: entry.path.replace(/\/[^/]*$/, "") || "/",
+    cwd: state.cwd,
+  };
+}
+
+// Builtins that make sense for a whole selection. Everything else that is a
+// builtin, asks for a name (Rename) or runs a script route is left out.
+const MULTI_BUILTINS = new Set(["download", "copy_path"]);
+
+/** Right-click on a selection of several entries. */
+function selectionMenu(event, entries) {
+  const count = entries.length;
+  const items = (state.contextMenus.file_entry || [])
+    .filter((component) => component.enabled !== false)
+    .filter((component) => entries.every((entry) => matches(component, entry, "entry")))
+    .filter((component) => (component.builtin
+      ? MULTI_BUILTINS.has(component.builtin)
+      : Boolean(component.command) && !component.prompt && component.action !== "route"))
+    .map((component) => ({
+      name: component.builtin === "download" ? `Download ${count} items`
+          : component.builtin === "copy_path" ? "Copy paths"
+          : `${component.name} ${count} items`,
+      icon: component.icon,
+      description: component.builtin === "download"
+        ? "Each one as its own file; folders as zips."
+        : component.description,
+      style: component.style,
+      bold: component.bold,
+      builtin: component.builtin || null,
+      run: () => runComponentMany(component, entries),
+    }));
+  const download = items.findIndex((item) => item.builtin === "download");
+  if (download >= 0) {
+    items.splice(download + 1, 0, {
+      name: "Download as one zip", icon: "\u25a4", style: "info",
+      description: "Everything selected in a single .zip.",
+      run: () => downloadAsZip(entries),
+    });
+  }
+  contextMenu(event, { heading: `${count} items selected`, items });
+}
+
+/**
+ * A file_entry command for every selected entry. Asked once (confirm,
+ * destination folder), then the backend renders the command per entry and
+ * the lines go to the shell as one, joined with && so it stops at the first
+ * failure.
+ */
+async function runComponentMany(component, entries) {
+  if (component.builtin === "download") return downloadEach(entries);
+  if (component.builtin === "copy_path") return copyText(entries.map((entry) => entry.path).join("\n"));
+
+  const count = entries.length;
+  const shared = { cwd: state.cwd, file_name: `${count} items` };
+  if (component.confirm) {
+    const names = entries.slice(0, 8).map((entry) => entry.name).join(", ")
+                + (count > 8 ? `, and ${count - 8} more` : "");
+    const ok = await confirm({
+      title: `${component.name} ${count} items`,
+      message: `${fillTemplate(component.confirm_message || `Run ${component.name}?`, shared)}\n\n${names}`,
+      confirmLabel: component.name,
+      danger: component.style === "danger",
+    });
+    if (!ok) return;
+  }
+  const extra = {};
+  if (component.needs_picker) {
+    const chosen = await pickFolder({
+      start: state.cwd || "/",
+      title: component.picker_title || component.name,
+      confirmLabel: component.name,
+    });
+    if (!chosen) return;
+    extra[component.needs_picker] = chosen;
+  }
+
+  let results;
+  try {
+    results = await Promise.all(entries.map((entry) =>
+      api.invoke("file_entry", component.id, { ...entryContext(entry), ...extra })));
+  } catch (error) {
+    toast(error.message, "error");
+    return;
+  }
+  const missing = results.find((result) => result.needs && result.needs.length);
+  if (missing) {
+    toast(`${component.name} still needs: ${missing.needs.join(", ")}.`, "warning");
+    return;
+  }
+  const lines = results.map((result) => result.inject).filter(Boolean);
+  if (!lines.length) return;
+  navigator.clearSelection();
+  await inject(lines.join(" && "), Boolean(results[0].execute));
+}
+
 /** Right-click anywhere in the panel that is not an entry. */
 function folderMenu(event) {
   menuWithClipboard(event, {
@@ -1591,20 +1723,13 @@ function wireContextMenus() {
     // A handler that edits as text makes the generic "Edit as text" item a
     // duplicate of a line already above it.
     const hasEditor = handlersFor(entry).some((h) => h.kind === "editor");
-    const generic = menuItems("file_entry", {
-        file_name: entry.name,
-        file_path: entry.path,
-        // Rename writes back into the same folder, so it needs the parent as
-        // its own value: the shell's cwd is not necessarily the file's home.
-        file_dir: entry.path.replace(/\/[^/]*$/, "") || "/",
-        cwd: state.cwd,
-        entry,
-      }, entry, "entry").filter((item) => !(hasEditor && item.builtin === "edit_as_text"));
+    const generic = menuItems("file_entry", { ...entryContext(entry), entry }, entry, "entry").filter((item) => !(hasEditor && item.builtin === "edit_as_text"));
     contextMenu(event, {
       heading: entry.name,
       items: [...openItems, openItems.length ? { separator: true } : null, ...generic],
     });
   };
+  navigator.onContextMany = selectionMenu;
 
   // The panel bar too. When every pixel of the grid is an entry — the usual
   // case in a real folder — this is the reliable way to reach the folder half.
@@ -1825,6 +1950,13 @@ async function main() {
     onOpenFile: openEntry,
     icons: () => state.settings.file_icons,
     downloadUrl: (entry) => new URL(api.downloadUrl(entry.path), window.location.href).href,
+    multiSelect: true,
+    downloadManyUrl: (entries) => {
+      const dir = entries[0].path.replace(/\/[^/]*$/, "") || "/";
+      const url = api.downloadManyUrl(dir, entries.map((entry) => entry.name));
+      // Past this a proxy or the server may refuse the address.
+      return url.length > 12000 ? null : new URL(url, window.location.href).href;
+    },
   });
 
   renderTopbar();

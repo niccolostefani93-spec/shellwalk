@@ -519,47 +519,106 @@ class _ZipSink:
 
 
 def _zip_stream(folder: Path):
-    """Yield a zip of `folder` piece by piece, never holding a whole file.
+    """Yield a zip of `folder` piece by piece (see _zip_items)."""
+    return _zip_items([(folder.name or "root", folder)])
 
-    zipfile writes to a non-seekable sink in streaming mode (sizes go in a
-    data descriptor after each file), so the download starts at once and a
+
+def _zip_items(items: list[tuple[str, Path]]):
+    """Yield a zip of files and folders piece by piece, never holding a whole file.
+
+    `items` pairs the name each one gets at the top of the archive with its
+    path. zipfile writes to a non-seekable sink in streaming mode (sizes go in
+    a data descriptor after each file), so the download starts at once and a
     folder of any size never touches the disk or fills memory. A plain
     generator: Starlette runs it in a worker thread, off the event loop.
-    Symlinks are stored as what they point to only when that stays inside
-    the folder; unreadable files are skipped rather than ending the zip.
+    Inside a folder, symlinks are stored as what they point to only when that
+    stays inside the folder; unreadable files are skipped rather than ending
+    the zip.
     """
     sink = _ZipSink()
-    root = folder.resolve()
+
+    def add(archive, path: Path, arcname: str):
+        info = zipfile.ZipInfo.from_file(path, arcname)
+        info.compress_type = (zipfile.ZIP_STORED
+                              if path.suffix.lower() in _STORED_SUFFIXES
+                              else zipfile.ZIP_DEFLATED)
+        with path.open("rb") as source, \
+                archive.open(info, "w", force_zip64=True) as dest:
+            while chunk := source.read(1 << 20):
+                dest.write(chunk)
+                if sink.pending >= 1 << 20:
+                    yield sink.take()
+
     with zipfile.ZipFile(sink, "w", zipfile.ZIP_DEFLATED, compresslevel=1,
                          allowZip64=True) as archive:
-        for directory, dirnames, filenames in os.walk(root, followlinks=False):
-            dirnames.sort()
-            base = Path(directory)
-            relative_dir = base.relative_to(root)
-            if not filenames and not dirnames and str(relative_dir) != ".":
-                archive.writestr(f"{root.name}/{relative_dir.as_posix()}/", b"")
-            for filename in sorted(filenames):
-                path = base / filename
+        for top, item in items:
+            try:
+                root = item.resolve(strict=True)
+            except OSError:
+                continue
+            if root.is_file():
                 try:
-                    real = path.resolve(strict=True)
-                    if not real.is_file() or not real.is_relative_to(root):
-                        continue
-                    info = zipfile.ZipInfo.from_file(
-                        path, f"{root.name}/{(relative_dir / filename).as_posix()}")
-                    info.compress_type = (zipfile.ZIP_STORED
-                                          if path.suffix.lower() in _STORED_SUFFIXES
-                                          else zipfile.ZIP_DEFLATED)
-                    with path.open("rb") as source, \
-                            archive.open(info, "w", force_zip64=True) as dest:
-                        while chunk := source.read(1 << 20):
-                            dest.write(chunk)
-                            if sink.pending >= 1 << 20:
-                                yield sink.take()
+                    yield from add(archive, root, top)
                 except OSError:
-                    continue
+                    pass
                 if sink.chunks:
                     yield sink.take()
+                continue
+            if not root.is_dir():
+                continue
+            if not any(True for _ in _safe_iterdir(root)):
+                archive.writestr(f"{top}/", b"")
+            for directory, dirnames, filenames in os.walk(root, followlinks=False):
+                dirnames.sort()
+                base = Path(directory)
+                relative_dir = base.relative_to(root)
+                if not filenames and not dirnames and str(relative_dir) != ".":
+                    archive.writestr(f"{top}/{relative_dir.as_posix()}/", b"")
+                for filename in sorted(filenames):
+                    path = base / filename
+                    try:
+                        real = path.resolve(strict=True)
+                        if not real.is_file() or not real.is_relative_to(root):
+                            continue
+                        yield from add(archive, path,
+                                       f"{top}/{(relative_dir / filename).as_posix()}")
+                    except OSError:
+                        continue
+                    if sink.chunks:
+                        yield sink.take()
     yield sink.take()
+
+
+def _safe_iterdir(folder: Path):
+    try:
+        yield from folder.iterdir()
+    except OSError:
+        return
+
+
+@app.get("/api/download-many")
+async def api_download_many(dir: str, name: list[str] = Query(...)) -> Response:
+    """Several entries of one folder as a single zip.
+
+    Dragging a multiple selection out of the browser can only carry one
+    download, so the selection travels as this zip. Names, not paths, keep
+    the URL short and the entries inside `dir`.
+    """
+    folder = _resolve(dir)
+    if not folder.is_dir():
+        raise HTTPException(400, "Not a folder.")
+    items: list[tuple[str, Path]] = []
+    for entry in dict.fromkeys(name):
+        if not entry or "/" in entry or "\0" in entry or entry in (".", ".."):
+            raise HTTPException(400, "Bad name.")
+        path = folder / entry
+        if not path.exists():
+            raise HTTPException(404, f"No such file: {entry}")
+        items.append((entry, path))
+    zip_name = f"{folder.name or 'root'} ({len(items)} items).zip"
+    return StreamingResponse(
+        _zip_items(items), media_type="application/zip",
+        headers={"Content-Disposition": _attachment(zip_name)})
 
 
 @app.post("/api/upload")

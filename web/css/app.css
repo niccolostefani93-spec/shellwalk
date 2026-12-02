@@ -314,6 +314,26 @@ button { cursor: pointer; }
   transition: background var(--speed), color var(--speed);
 }
 .entry:hover { background: var(--raised); color: var(--ink); }
+/* Ctrl/Cmd-click and Shift-click selection (navigator.js). */
+.entry { user-select: none; -webkit-user-select: none; }
+.entry.is-selected,
+.entry.is-selected:hover {
+  background: color-mix(in srgb, var(--cyan) 28%, transparent);
+  color: var(--ink);
+  box-shadow: inset 2px 0 0 var(--cyan);
+}
+.entry.is-selected .label { color: var(--ink); }
+.drag-badge {
+  position: fixed;
+  top: -100px;
+  left: -100px;
+  padding: 4px 10px;
+  background: var(--raised);
+  color: var(--ink);
+  border: 1px solid var(--cyan);
+  border-radius: 3px;
+  font: 12px/1.4 var(--mono, monospace);
+}
 /* An emoji (Settings › File types › Icons) in a fixed-width slot, so names
    stay aligned whatever width each emoji renders at. The emoji font comes
    first in the stack: the monospace face has no colour glyphs. */
@@ -824,7 +844,8 @@ button.row:hover { background: var(--raised); }
   text-align: center;
 }
 .entry.is-dragging { opacity: .45; }
-.entry.is-drop-target {
+.entry.is-drop-target,
+.crumb button.is-drop-target {
   outline: 2px solid var(--amber);
   outline-offset: -2px;
   position: relative;

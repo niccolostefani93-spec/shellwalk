@@ -53,6 +53,9 @@ export class Navigator {
    * @param {(event, entry|null)=>void} [options.onContext] right-click
    * @param {string} [options.emptyMessage]
    * @param {()=>object} [options.icons]   the file_icons settings
+   * @param {boolean} [options.multiSelect] Ctrl/Cmd-click and Shift-click select
+   * @param {(event, entries:object[])=>void} [options.onContextMany] right-click on a selection
+   * @param {(entries:object[])=>string|null} [options.downloadManyUrl] one zip for a dragged selection
    */
   constructor(options) {
     this.crumbs = options.crumbs;
@@ -68,6 +71,12 @@ export class Navigator {
     this.icons = options.icons || (() => null);
     this.listing = null;
     this.showAll = false;
+    this.multiSelect = Boolean(options.multiSelect);
+    this.onContextMany = options.onContextMany || null;
+    this.downloadManyUrl = options.downloadManyUrl || null;
+    // Selected entries by path, and where a Shift-click range starts.
+    this.selected = new Set();
+    this.anchor = null;
 
     // Wired unconditionally and checked at event time: app.js assigns
     // onContext after construction, so a constructor-time check would leave
@@ -82,6 +91,62 @@ export class Navigator {
         if (this.onContext) this.onContext(event, null);
       });
     }
+    if (this.multiSelect) {
+      this.grid.addEventListener("keydown", (event) => {
+        if (event.key === "Escape" && this.selected.size) {
+          event.preventDefault();
+          this.clearSelection();
+        } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "a"
+                   && this.listing && this.listing.entries) {
+          event.preventDefault();
+          this.selected = new Set(this.listing.entries.map((entry) => entry.path));
+          this.paintSelection();
+        }
+      });
+      // A click on the empty part of the grid drops the selection.
+      this.grid.addEventListener("click", (event) => {
+        if (!event.target.closest(".entry")) this.clearSelection();
+      });
+    }
+  }
+
+  /** The selected entries, in listing order. */
+  selection() {
+    if (!this.listing || !this.listing.entries) return [];
+    return this.listing.entries.filter((entry) => this.selected.has(entry.path));
+  }
+
+  clearSelection() {
+    if (!this.selected.size) return;
+    this.selected.clear();
+    this.paintSelection();
+  }
+
+  paintSelection() {
+    for (const node of this.grid.querySelectorAll(".entry")) {
+      node.classList.toggle("is-selected", this.selected.has(node.dataset.path));
+    }
+    this.grid.classList.toggle("has-selection", this.selected.size > 0);
+  }
+
+  /** Ctrl/Cmd-click toggles one entry, Shift-click selects a range. */
+  selectClick(event, entry, index) {
+    const entries = this.listing.entries;
+    if (event.shiftKey) {
+      const from = this.anchor !== null
+        ? Math.max(0, entries.findIndex((item) => item.path === this.anchor))
+        : index;
+      const [lo, hi] = from < index ? [from, index] : [index, from];
+      // Ctrl+Shift adds the range to what is already selected.
+      if (!(event.ctrlKey || event.metaKey)) this.selected.clear();
+      for (let i = lo; i <= hi; i += 1) this.selected.add(entries[i].path);
+      if (this.anchor === null) this.anchor = entry.path;
+    } else {
+      if (this.selected.has(entry.path)) this.selected.delete(entry.path);
+      else this.selected.add(entry.path);
+      this.anchor = entry.path;
+    }
+    this.paintSelection();
   }
 
   get path() {
@@ -98,15 +163,25 @@ export class Navigator {
   renderCrumbs(listing) {
     if (!this.crumbs) return;
     const segments = listing.segments || [];
-    this.crumbs.replaceChildren(...segments.map((segment) =>
-      el("li", { class: "crumb" }, [
-        el("button", {
-          text: segment.label,
-          title: segment.path,
-          onClick: () => this.onNavigate(segment.path),
-        }),
-      ])
-    ));
+    this.crumbs.replaceChildren(...segments.map((segment) => {
+      const button = el("button", {
+        text: segment.label,
+        title: segment.path,
+        // Files dropped on a segment upload into that folder.
+        "data-drop-dir": segment.path,
+        onClick: () => this.onNavigate(segment.path),
+      });
+      // Each segment drags like a folder of the panel: onto the terminal it
+      // types the path, out of the browser it downloads the folder as a zip.
+      if (this.downloadUrl) {
+        button.draggable = true;
+        button.addEventListener("dragstart", (event) => {
+          const name = (segment.path.split("/").filter(Boolean).pop()) || "root";
+          this.setEntryDrag(event, { dir: true, name, path: segment.path });
+        });
+      }
+      return el("li", { class: "crumb" }, [button]);
+    }));
     // Keep the deepest segment in view when the path is long.
     this.crumbs.scrollLeft = this.crumbs.scrollWidth;
   }
@@ -116,7 +191,16 @@ export class Navigator {
     // only when you navigate. Scrolled halfway down a long folder, a deleted
     // file would otherwise throw you back to the top.
     const scroll = previousPath === listing.path ? this.grid.scrollTop : 0;
+    if (previousPath !== listing.path) {
+      this.selected.clear();
+      this.anchor = null;
+    } else if (this.selected.size) {
+      // Same folder re-rendered (something changed in it): keep what still exists.
+      const present = new Set((listing.entries || []).map((entry) => entry.path));
+      for (const path of this.selected) if (!present.has(path)) this.selected.delete(path);
+    }
     this.renderGridInner(listing);
+    this.grid.classList.toggle("has-selection", this.selected.size > 0);
     if (scroll) this.grid.scrollTop = scroll;
   }
 
@@ -139,8 +223,9 @@ export class Navigator {
     }
 
     const icons = this.icons();
-    this.grid.replaceChildren(...listing.entries.map((entry) => {
+    this.grid.replaceChildren(...listing.entries.map((entry, index) => {
       const classes = ["entry"];
+      if (this.selected.has(entry.path)) classes.push("is-selected");
       if (entry.dir) classes.push("is-dir");
       if (entry.native) classes.push("is-native");
       if (entry.executable && !entry.dir) classes.push("is-exec");
@@ -149,9 +234,18 @@ export class Navigator {
       const node = el("button", {
         class: classes.join(" "),
         title: entry.path,
+        "data-path": entry.path,
         // Read by the drag-and-drop upload: dropping on a folder uploads into it.
         "data-drop-dir": entry.dir ? entry.path : null,
-        onClick: () => {
+        onClick: (event) => {
+          if (this.multiSelect && (event.ctrlKey || event.metaKey || event.shiftKey)) {
+            event.preventDefault();
+            this.selectClick(event, entry, index);
+            return;
+          }
+          // A plain click acts on this entry alone, as in any file manager.
+          this.clearSelection();
+          this.anchor = entry.path;
           if (entry.dir) this.onNavigate(entry.path);
           else if (this.onOpenFile) this.onOpenFile(entry);
         },
@@ -168,27 +262,75 @@ export class Navigator {
         // simply carries the link.
         node.draggable = true;
         node.addEventListener("dragstart", (event) => {
-          const url = this.downloadUrl(entry);
-          const name = entry.dir ? `${entry.name}.zip` : entry.name;
-          const type = entry.dir ? "application/zip" : "application/octet-stream";
-          event.dataTransfer.effectAllowed = "copy";
-          event.dataTransfer.setData("DownloadURL", `${type}:${name}:${url}`);
-          event.dataTransfer.setData("text/uri-list", url);
-          event.dataTransfer.setData("text/plain", url);
-          // Read back by app.js when the entry is dropped on the terminal.
-          event.dataTransfer.setData("application/x-shellwalk-path", entry.path);
+          const group = this.selected.has(entry.path) ? this.selection() : [];
+          if (group.length > 1) {
+            this.dragMany(event, group);
+            return;
+          }
+          // Dragging an unselected entry drags just that one.
+          this.clearSelection();
+          this.setEntryDrag(event, entry);
           node.classList.add("is-dragging");
         });
-        node.addEventListener("dragend", () => node.classList.remove("is-dragging"));
+        node.addEventListener("dragend", () => {
+          for (const dragged of this.grid.querySelectorAll(".is-dragging")) {
+            dragged.classList.remove("is-dragging");
+          }
+        });
       }
 
       if (this.onContext) {
         node.addEventListener("contextmenu", (event) => {
           event.stopPropagation();
+          const group = this.selected.has(entry.path) ? this.selection() : [];
+          if (group.length > 1 && this.onContextMany) {
+            this.onContextMany(event, group);
+            return;
+          }
+          // Right-click outside the selection: that entry alone, as elsewhere.
+          this.clearSelection();
           this.onContext(event, entry);
         });
       }
       return node;
     }));
+  }
+
+  /** What one dragged file or folder carries. */
+  setEntryDrag(event, entry) {
+    const url = this.downloadUrl(entry);
+    const name = entry.dir ? `${entry.name}.zip` : entry.name;
+    const type = entry.dir ? "application/zip" : "application/octet-stream";
+    event.dataTransfer.effectAllowed = "copy";
+    event.dataTransfer.setData("DownloadURL", `${type}:${name}:${url}`);
+    event.dataTransfer.setData("text/uri-list", url);
+    event.dataTransfer.setData("text/plain", url);
+    // Read back by app.js when the entry is dropped on the terminal.
+    event.dataTransfer.setData("application/x-shellwalk-path", entry.path);
+  }
+
+  /**
+   * Drag a selection. Out of the browser it downloads as one zip (Chromium's
+   * DownloadURL carries a single file per drag); onto the terminal it types
+   * every path.
+   */
+  dragMany(event, group) {
+    const transfer = event.dataTransfer;
+    transfer.effectAllowed = "copy";
+    const url = this.downloadManyUrl ? this.downloadManyUrl(group) : null;
+    if (url) {
+      const folder = (this.listing.path.split("/").filter(Boolean).pop()) || "root";
+      transfer.setData("DownloadURL", `application/zip:${folder} (${group.length} items).zip:${url}`);
+      transfer.setData("text/uri-list", url);
+      transfer.setData("text/plain", url);
+    }
+    transfer.setData("application/x-shellwalk-paths", JSON.stringify(group.map((entry) => entry.path)));
+    for (const node of this.grid.querySelectorAll(".entry.is-selected")) node.classList.add("is-dragging");
+
+    // A small "N items" badge instead of the browser's picture of one row.
+    const badge = el("div", { class: "drag-badge", text: `${group.length} items` });
+    document.body.append(badge);
+    transfer.setDragImage(badge, 12, 12);
+    setTimeout(() => badge.remove(), 0);
   }
 }

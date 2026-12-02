@@ -139,4 +139,7 @@ export const api = {
   }),
   fileUrl: (path) => `/api/file?${query({ path })}`,
   downloadUrl: (path) => `/api/download?${query({ path })}`,
+  // Several entries of one folder as a single zip.
+  downloadManyUrl: (dir, names) =>
+    `/api/download-many?${new URLSearchParams([["dir", dir], ...names.map((name) => ["name", name])])}`,
 };
