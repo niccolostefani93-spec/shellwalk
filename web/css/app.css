@@ -775,6 +775,72 @@ button.row:hover { background: var(--raised); }
 }
 @keyframes blink { 50% { opacity: 0.25; } }
 
+/* --------------------------------------------------------- command palette */
+
+/* The ⌘ button sits outside the scrolling chip row, so it never scrolls away. */
+.chip--palette { flex: 0 0 auto; padding: 4px 9px; }
+.chip--palette .icon { color: var(--amber); }
+.palette-count:empty { display: none; }
+.palette-count { font-size: 11px; color: var(--ink-faint); }
+
+.sheet--palette { max-height: min(80vh, 560px); }
+.palette-body { display: flex; flex-direction: column; gap: 8px; padding-bottom: var(--edge); min-height: 0; }
+.palette-input {
+  width: 100%;
+  padding: 9px 11px;
+  background: var(--ground);
+  border: 1px solid var(--rule);
+  border-radius: 2px;
+  color: var(--ink);
+  font: inherit;
+  font-size: 14px;
+}
+.palette-input:focus { outline: none; border-color: var(--amber); }
+.palette-hint { margin: 4px 2px; color: var(--ink-faint); }
+.palette-list { list-style: none; margin: 0; padding: 0; overflow-y: auto; min-height: 0; }
+.palette-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  border-left: 2px solid transparent;
+  border-radius: 2px;
+}
+.palette-row.is-selected { background: var(--raised); border-left-color: var(--amber); }
+.palette-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 8px 10px;
+  text-align: left;
+}
+.palette-name { color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+.palette-row.is-selected .palette-name { color: var(--amber); }
+.palette-row[data-style="danger"] .palette-name { color: var(--danger); }
+.palette-code {
+  color: var(--ink-faint);
+  font-size: 11px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+.palette-pin, .palette-edit { flex: 0 0 auto; padding: 8px 10px; color: var(--ink-faint); }
+.palette-pin.is-on { color: var(--amber); }
+.palette-pin:hover, .palette-edit:hover { color: var(--ink); }
+.palette-foot { align-items: center; }
+.palette-keys { margin-right: auto; color: var(--ink-faint); font-size: 11px; }
+
+@media (max-width: 720px) {
+  .palette-keys { display: none; }
+  .palette-main { padding: 11px 10px; }
+  .palette-pin, .palette-edit { padding: 11px 12px; }
+  .palette-input { font-size: 16px; } /* 16px keeps iOS from zooming in */
+}
+@media (hover: none) { .palette-keys { display: none; } }
+
 /* --------------------------------------------------------------- toasts */
 
 .toasts {
@@ -953,6 +1019,9 @@ body.is-touch .keybar {
 .key-gap { flex: 0 0 6px; }
 
 .chrome-toggle { display: none; }
+.compact-only { display: none; }
+body.compact .compact-only { display: inline-flex; }
+.palette-tab { color: var(--amber); }
 
 /* Narrow screens and touch devices (body.compact, set by app.js, so a phone
    in "Desktop site" mode gets it too): only the tab bar and the folder path

@@ -4,6 +4,7 @@ import { api } from "./api.js";
 import { Navigator } from "./navigator.js";
 import { TerminalSurface } from "./terminal.js";
 import { startTour, seenInThisBrowser } from "./tour.js";
+import { noteCommandUse, openCommandPalette } from "./palette.js";
 import { askModel, commandForm, openSettings, pickFolder, promptText,
          savedCommands, scriptCodeUpload, scriptForm, tagButton } from "./modals.js";
 import { clipboardImageAvailability, confirm, contextMenu, copyToClipboard, dismissSheet, el,
@@ -12,6 +13,7 @@ import { clipboardImageAvailability, confirm, contextMenu, copyToClipboard, dism
 const dom = {
   topbar: document.getElementById("topbar"),
   topbarCommands: document.getElementById("topbar-commands"),
+  paletteButton: document.getElementById("palette-button"),
   topbarScripts: document.getElementById("topbar-scripts"),
   tabbar: document.getElementById("tabbar"),
   keybar: document.getElementById("keybar"),
@@ -378,8 +380,11 @@ function renderTabBar() {
                    onClick: () => createTab({ activate: true }) }, ["+"]),
     el("button", { class: "shelltab-add", title: "Running shells \u2014 reopen one no tab shows",
                    onClick: () => openSessionList() }, ["\u21ba"]),
+    // Phones: every saved command one tap away, without opening the menu.
+    el("button", { class: "shelltab-add compact-only palette-tab", title: "All saved commands",
+                   "aria-label": "All saved commands", style: "margin-left:auto;",
+                   onClick: () => showCommandPalette() }, ["\u2318"]),
     el("button", { class: "shelltab-add chrome-toggle fullscreen-toggle", title: "Full screen",
-                   style: "margin-left:auto;",
                    onClick: () => toggleFullscreen() }, [document.fullscreenElement ? "\u2922" : "\u26f6"]),
     el("button", { class: "shelltab-add chrome-toggle", title: "Commands and folders",
                    onClick: () => toggleChrome() }, ["\u2630"]),
@@ -1155,24 +1160,53 @@ const askControl = (message) => {
 
 // -------------------------------------------------------------------- top bar
 
+// One way to run a saved command, from a chip or from the palette.
+async function runSavedCommand(command) {
+  if (command.confirm) {
+    const ok = await confirm({
+      title: command.name,
+      message: fillTemplate(command.confirm_message || `Run \u201c${command.name}\u201d?`,
+                             { cwd: state.cwd }),
+      confirmLabel: command.name,
+      danger: command.style === "danger",
+    });
+    if (!ok) return;
+  }
+  noteCommandUse(command.id);
+  inject(command.command, command.execute);
+}
+
+async function pinCommand(command, on) {
+  try {
+    await api.commandPatch(command.id, { topbar: on });
+    await appContext.reload();
+    toast(on ? `\u201c${command.name}\u201d is in the top bar.`
+             : `\u201c${command.name}\u201d is in the \u2318 list only now.`, "success");
+  } catch (error) { toast(error.message, "error"); }
+}
+
+function showCommandPalette() {
+  openCommandPalette({
+    commands: () => state.commands,
+    run: runSavedCommand,
+    pin: pinCommand,
+    edit: (command) => commandForm(appContext, command),
+    add: () => commandForm(appContext, null),
+    manage: () => savedCommands(appContext),
+  });
+}
+
 function renderTopbar() {
+  const hidden = state.commands.filter((c) => c.enabled !== false && c.topbar === false).length;
+  dom.paletteButton.title = hidden
+    ? `All saved commands (${hidden} not in the top bar) \u2014 Ctrl+Shift+P`
+    : "All saved commands \u2014 Ctrl+Shift+P";
+  dom.paletteButton.querySelector(".palette-count").textContent = hidden ? String(hidden) : "";
   dom.topbarCommands.replaceChildren(
     ...state.commands
       .filter((command) => command.topbar !== false && command.enabled !== false)
       .map((command) => {
-        const run = async () => {
-          if (command.confirm) {
-            const ok = await confirm({
-              title: command.name,
-              message: fillTemplate(command.confirm_message || `Run \u201c${command.name}\u201d?`,
-                                     { cwd: state.cwd }),
-              confirmLabel: command.name,
-              danger: command.style === "danger",
-            });
-            if (!ok) return;
-          }
-          inject(command.command, command.execute);
-        };
+        const run = () => runSavedCommand(command);
 
         const chip = el("button", {
           class: "chip",
@@ -1199,14 +1233,8 @@ function renderTopbar() {
               description: "Settings \u203a Commands.",
               run: () => savedCommands(appContext) },
             { name: "Keep it out of the top bar", icon: "\u2193",
-              description: "It stays in the saved commands list.",
-              run: async () => {
-                try {
-                  await api.commandPatch(command.id, { topbar: false });
-                  await appContext.reload();
-                  toast(`\u201c${command.name}\u201d is in the list only now.`, "success");
-                } catch (error) { toast(error.message, "error"); }
-              } },
+              description: "It stays in the \u2318 list (Ctrl+Shift+P).",
+              run: () => pinCommand(command, false) },
             { name: "Delete", icon: "\u2715", style: "danger",
               description: `Remove commands/${command.id}.json from your data folder.`,
               run: async () => {
@@ -1738,6 +1766,17 @@ function wireContextMenus() {
 
   // Top bar: right-click its empty space (not a chip, which has its own menu)
   // for the ways to add or manage what sits in it.
+  dom.paletteButton.addEventListener("click", showCommandPalette);
+  // Capture phase, so the shortcut works while xterm has the focus too.
+  window.addEventListener("keydown", (event) => {
+    if (event.ctrlKey && event.shiftKey && !event.altKey && !event.metaKey
+        && event.code === "KeyP") {
+      event.preventDefault();
+      event.stopPropagation();
+      showCommandPalette();
+    }
+  }, true);
+
   dom.topbar.addEventListener("contextmenu", (event) => {
     if (event.target.closest(".chip, .brand")) return;
     contextMenu(event, {
@@ -1746,6 +1785,9 @@ function wireContextMenus() {
         { name: "New command\u2026", icon: "+", bold: true,
           description: "A shortcut chip on the left that types or runs a command.",
           run: () => commandForm(appContext, null) },
+        { name: "All saved commands\u2026", icon: "\u2318",
+          description: "Search and run any of them (Ctrl+Shift+P).",
+          run: showCommandPalette },
         { name: "Manage saved commands\u2026", icon: "\u2731",
           description: "Settings \u203a Commands.",
           run: () => savedCommands(appContext) },
