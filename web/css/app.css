@@ -55,6 +55,12 @@ body {
 #statusline { grid-row: 3; }
 #panel { grid-row: 4; }
 #terminal-wrap { grid-row: 5; }
+/* Over the path, the files and the terminal: rows 3 to 5. Every region
+   names column 1 too, or the overlapping cover would push them into a new
+   column of their own. */
+#owner-cover { grid-row: 3 / 6; }
+#topbar, #tabbar, #statusline, #panel, #terminal-wrap, #keybar, #composer,
+#owner-cover { grid-column: 1; }
 #keybar { grid-row: 6; }
 #composer { grid-row: 7; }
 
@@ -485,30 +491,30 @@ button { cursor: pointer; }
 }
 .term-host.is-active { display: block; }
 
-/* Another device has this shell: dimmed, still readable, one way back. */
-.term-cover {
-  position: absolute;
-  inset: 0;
-  z-index: 5;
+.xterm .xterm-viewport { background: transparent !important; }
+
+/* The active shell is in use on another device: an opaque sheet in the
+   terminal's colour over path, files and terminal, one way back. */
+.owner-cover {
+  z-index: 20;
   display: flex;
   align-items: center;
   justify-content: center;
   padding: 16px;
-  background: rgba(16, 20, 26, 0.62);
+  background: var(--ground);
 }
-.term-cover[hidden] { display: none; }
-.term-cover-card {
-  max-width: 340px;
+.owner-cover[hidden] { display: none; }
+.owner-cover-card {
+  max-width: 360px;
   padding: 18px 20px;
   text-align: center;
   background: var(--panel);
   border: 1px solid var(--rule);
   border-radius: 4px;
-  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.45);
 }
-.term-cover-title { color: var(--ink); font-weight: 600; margin-bottom: 6px; }
-.term-cover-text { color: var(--ink-dim); margin-bottom: 14px; }
-.term-cover-button {
+.owner-cover-title { color: var(--ink); font-weight: 600; margin-bottom: 6px; }
+.owner-cover-text { color: var(--ink-dim); margin-bottom: 14px; }
+.owner-cover-button {
   padding: 7px 18px;
   color: var(--ground);
   background: var(--amber);
@@ -516,8 +522,7 @@ button { cursor: pointer; }
   border-radius: 3px;
   font-weight: 600;
 }
-.term-cover-button:hover { filter: brightness(1.08); }
-.xterm .xterm-viewport { background: transparent !important; }
+.owner-cover-button:hover { filter: brightness(1.08); }
 
 /* --------------------------------------------------------------- menus */
 

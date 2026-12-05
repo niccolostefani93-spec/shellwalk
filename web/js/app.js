@@ -149,6 +149,7 @@ function createTab({ id = null, sessionId = null, title = null, activate = false
     // The link was printed in this tab, so it pastes into this tab even if
     // another one is active by the time it is clicked.
     onClosed: () => dropTab(tab, "elsewhere"),
+    onOwner: () => { if (tab.id === activeTabId) updateOwnerCover(); },
     onPasteLink: (command) => {
       if (tab.id !== activeTabId) activateTab(tab.id);
       inject(command, false);
@@ -211,6 +212,38 @@ function openTabControl(tab) {
   };
 }
 
+/**
+ * The device that has a shell keeps it: when the active tab's shell is held
+ * by another device (or was, and that device left), cover path, files and
+ * terminal until "Use here".
+ */
+function updateOwnerCover() {
+  const cover = document.getElementById("owner-cover");
+  const tab = tabs.find((entry) => entry.id === activeTabId);
+  const surface = tab && tab.terminal;
+  const held = !!(surface && surface.held);
+  cover.hidden = !held;
+  if (!held) return;
+  // Nothing typed here would reach the shell: close the phone keyboard now,
+  // not on the tap on "Use here" (that moves the button under the finger).
+  if (document.activeElement && document.activeElement.id === "composer-input") document.activeElement.blur();
+  document.getElementById("owner-cover-title").textContent =
+    surface.free ? "Not in use" : "In use on another device";
+  document.getElementById("owner-cover-text").textContent = surface.free
+    ? "The device that had this shell closed it. Take it here."
+    : "This shell is open on another device, which keeps it until you take it here.";
+}
+
+// pointerdown + preventDefault: the tap moves no focus, so nothing reflows
+// between press and release and the click lands on the button.
+document.getElementById("owner-cover-button").addEventListener("pointerdown", (event) => event.preventDefault());
+document.getElementById("owner-cover-button").addEventListener("click", () => {
+  const tab = tabs.find((entry) => entry.id === activeTabId);
+  if (!tab || !tab.terminal) return;
+  tab.terminal.claim();
+  requestAnimationFrame(() => { try { tab.terminal.fit.fit(); } catch { /* starting */ } });
+});
+
 function activateTab(id) {
   const tab = tabs.find((entry) => entry.id === id);
   if (!tab || tab.id === activeTabId) return;
@@ -219,10 +252,8 @@ function activateTab(id) {
   setCtrl(false);
   control = tab.control;
 
-  tabs.forEach((entry) => {
-    entry.host.classList.toggle("is-active", entry.id === id);
-    if (entry.terminal) entry.terminal.setVisible(entry.id === id);
-  });
+  tabs.forEach((entry) => entry.host.classList.toggle("is-active", entry.id === id));
+  updateOwnerCover();
   requestAnimationFrame(() => {
     // Normally already resolved by the time a click can land here — see
     // createTab()'s tab.ready — but a tab clicked the instant it appears is

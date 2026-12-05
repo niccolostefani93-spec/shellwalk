@@ -6,7 +6,7 @@
 
 // xterm ships as UMD bundles loaded from /static/vendor, so it arrives on
 // window rather than as a module. Wait for the deferred scripts to land.
-import { copyToClipboard, el } from "./ui.js";
+import { copyToClipboard } from "./ui.js";
 
 function vendorReady() {
   if (window.Terminal) return Promise.resolve();
@@ -21,10 +21,17 @@ function vendorReady() {
   });
 }
 
-// This page load, as the server sees it. One device at a time has a shell
-// (its size, its keyboard); a reconnect keeps the same id, so a dropped
-// connection does not cost this device the shell.
-const DEVICE_ID = Array.from({ length: 4 }, () => Math.random().toString(36).slice(2, 8)).join("");
+// This browser tab, as the server sees it. One device at a time has a shell
+// (its size, its keyboard); a reconnect or a page reload keeps the same id
+// (sessionStorage is per browser tab), so neither costs this device the shell.
+const DEVICE_ID = (() => {
+  const fresh = () => Array.from({ length: 4 }, () => Math.random().toString(36).slice(2, 8)).join("");
+  try {
+    let id = sessionStorage.getItem("shellwalk_device");
+    if (!id) { id = fresh(); sessionStorage.setItem("shellwalk_device", id); }
+    return id;
+  } catch { return fresh(); }
+})();
 
 const THEME = {
   background: "#10141a",
@@ -43,7 +50,7 @@ const THEME = {
 };
 
 export class TerminalSurface {
-  constructor(host, { fontSize = 14, sessionId = null, onSession, onStatus, onPasteLink, onClosed } = {}) {
+  constructor(host, { fontSize = 14, sessionId = null, onSession, onStatus, onPasteLink, onClosed, onOwner } = {}) {
     this.host = host;
     this.fontSize = fontSize;
     this.onSession = onSession;
@@ -60,12 +67,12 @@ export class TerminalSurface {
     this.socket = null;
     this.retry = 0;
     this.closed = false;
-    // Ownership (see server PtySession.claim()): `mine` is what the server
-    // last said; `displaced` means another device took the shell from this
-    // one, so it stays dimmed until "Use here", even after switching tabs.
-    this.visible = false;
-    this.mine = false;
-    this.displaced = false;
+    // Ownership (see server PtySession.claim()), as the server last said:
+    // `held` means this device may not use the shell (another device has
+    // it, or had it and left: `free`) until "Use here". The app covers it.
+    this.held = false;
+    this.free = false;
+    this.onOwner = onOwner || null;
   }
 
   async start() {
@@ -132,7 +139,7 @@ export class TerminalSurface {
     // inputFilter lets the phone key bar's sticky Ctrl turn the next typed
     // character into its control code.
     this.term.onData((data) => {
-      if (this.displaced) return;
+      if (this.held) return;
       const out = this.inputFilter ? this.inputFilter(data) : data;
       if (out) this.send({ type: "input", data: out });
     });
@@ -151,15 +158,6 @@ export class TerminalSurface {
       try { this.fit.fit(); } catch { /* element not laid out yet */ }
     });
     observer.observe(this.host);
-
-    this.cover = el("div", { class: "term-cover", hidden: true }, [
-      el("div", { class: "term-cover-card" }, [
-        el("div", { class: "term-cover-title", text: "In use on another device" }),
-        el("div", { class: "term-cover-text", text: "This shell is open on another device, which sets its size. You can watch it here." }),
-        el("button", { class: "term-cover-button", type: "button", text: "Use here", onclick: () => this.claim() }),
-      ]),
-    ]);
-    this.host.append(this.cover);
 
     this.connect();
   }
@@ -191,7 +189,7 @@ export class TerminalSurface {
           this.sessionId = message.id;
           if (this.onSession) this.onSession(message);
         } else if (message.type === "owner") {
-          this.setOwner(!!message.mine);
+          this.setOwner(!!message.mine, !!message.free);
         } else if (message.type === "closed") {
           // The shell was ended (its tab closed on another device, or it is
           // gone): stop reconnecting, the app drops the tab.
@@ -216,28 +214,21 @@ export class TerminalSurface {
     };
   }
 
-  setOwner(mine) {
-    // Losing the shell this device had means another device took it. A tab
-    // that never had it (opened in the background) just takes it when shown.
-    if (!mine && this.mine) this.displaced = true;
-    if (mine) this.displaced = false;
-    this.mine = mine;
-    this.cover.hidden = !this.displaced;
-    if (this.displaced && this.term) this.term.blur();
-    if (!mine && !this.displaced && this.visible) this.claim();
+  setOwner(mine, free = false) {
+    // The device that has a shell keeps it: opening it here only watches,
+    // until "Use here".
+    this.held = !mine;
+    this.free = !mine && free;
+    if (this.held && this.term) this.term.blur();
+    if (this.onOwner) this.onOwner(this);
   }
 
-  /** The tab is on screen here (or not): a tab you look at is yours, unless another device took it from you. */
-  setVisible(visible) {
-    this.visible = visible;
-    if (visible && !this.mine && !this.displaced) this.claim();
-  }
-
-  /** "Use here": take the shell; other devices showing it are dimmed. */
+  /** "Use here": take the shell; other devices showing it are covered. */
   claim() {
-    this.displaced = false;
-    if (this.cover) this.cover.hidden = true;
+    this.held = false;
+    this.free = false;
     this.send({ type: "claim" });
+    if (this.onOwner) this.onOwner(this);
     if (this.term) this.term.focus();
   }
 
@@ -283,7 +274,7 @@ export class TerminalSurface {
    * sending nothing, while the socket is down, so the box can keep the line.
    */
   submitLine(text) {
-    if (!this.connected() || this.displaced) return false;
+    if (!this.connected() || this.held) return false;
     if (text) {
       let body = text.replace(/\r\n?/g, "\n");
       if (body.includes("\n")) {
@@ -356,7 +347,7 @@ export class TerminalSurface {
 
   /** Send bytes as if typed, e.g. from the phone key bar. */
   sendInput(data) {
-    if (this.displaced) return;
+    if (this.held) return;
     this.send({ type: "input", data });
   }
 

@@ -608,16 +608,19 @@ def test_assistant_sees_only_the_previous_command():
 
 
 def test_one_device_at_a_time_has_the_shell():
-    """Phone and computer on one shell: the device that has it decides the
-    size; the other is told it lost it and its resizes change nothing,
-    until it claims the shell back ("Use here")."""
+    """Phone and computer on one shell: the device that had it first keeps
+    it and decides the size; the other only watches, its resizes change
+    nothing, until it claims the shell ("Use here")."""
     session = PtySession(shell="/bin/bash", cwd="/tmp")
     try:
         size = lambda: tuple(os.get_terminal_size(session.fd))
-        told: dict[str, list[bool]] = {"pc": [], "phone": []}
+        told: dict[str, list] = {"pc": [], "phone": []}
+
+        def tell(device):
+            return lambda mine, free=False: told[device].append("free" if free else mine)
 
         def join(sock, device, rows, cols):
-            session.join(sock, device, rows, cols, told[device].append,
+            session.join(sock, device, rows, cols, tell(device),
                          lambda r, c: session.resize(r, c))
 
         pc, phone, phone_again = object(), object(), object()
@@ -640,7 +643,12 @@ def test_one_device_at_a_time_has_the_shell():
         join(phone_again, "phone", 30, 44)
         assert session.owns("phone") and told["phone"][-1] is True
 
-        # The phone closes: nobody has it, nothing resizes on its own.
+        # The phone closes: nobody has it, the computer is told it is free,
+        # nothing resizes on its own.
+        session.leave(phone_again)
+        assert told["pc"][-1] == "free"
+        join(phone_again, "phone", 30, 44)       # it comes back: its again
+        assert told["pc"][-1] is False and session.owns("phone")
         session.leave(phone_again)
         assert not session.owns("pc") and size() == (44, 30)
         session.claim("pc")                       # "Use here" on the computer

@@ -156,8 +156,9 @@ async def terminal_socket(ws: WebSocket, session: str | None = Query(None),
 
     size = [rows, cols]
 
-    def notify(mine: bool) -> None:
-        loop.call_soon_threadsafe(outbox.put_nowait, {"type": "owner", "mine": mine})
+    def notify(mine: bool, free: bool = False) -> None:
+        loop.call_soon_threadsafe(outbox.put_nowait,
+                                  {"type": "owner", "mine": mine, "free": free})
 
     def apply_size(r: int, c: int) -> None:
         """This browser has the shell: the shell takes its size."""

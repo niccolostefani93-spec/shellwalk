@@ -321,7 +321,7 @@ class _Viewer:
     """One browser showing a shell (see PtySession.join())."""
     device: str
     size: tuple[int, int]
-    notify: Callable[[bool], None]
+    notify: Callable[..., None]   # notify(mine, free=False)
     apply_size: Callable[[int, int], None]
 
 
@@ -528,29 +528,38 @@ class PtySession:
         _set_winsize(self.fd, rows, cols)
 
     # A terminal has one size, however many browsers show it, so one device
-    # at a time has the shell: the one that opened it last or asked for it
-    # ("Use here"). Its size is the shell's size and only it can type; the
+    # at a time has the shell: the one that already had it, until another
+    # device asks for it ("Use here"). A device that opens a shell someone
+    # else has only watches it. Its size is the shell's size and only it can type; the
     # other devices show the shell dimmed, "In use on another device".
     # Ownership is by device (one page load), not by socket, so a phone
     # reconnecting after a dropped connection is still the same device.
 
     def join(self, client: object, device: str, rows: int, cols: int,
-             notify: Callable[[bool], None], apply_size: Callable[[int, int], None]) -> None:
+             notify: Callable[..., None], apply_size: Callable[[int, int], None]) -> None:
         """A browser opened this shell. It takes the shell only if no device
         has it; otherwise it waits, passive, until it claims."""
         self._viewers[client] = _Viewer(device, (rows, cols), notify, apply_size)
         if not self._device_present(self._owner):
+            freed = self._owner is None
             self._owner = device
+            if freed:                   # the others were told it was free
+                for viewer in list(self._viewers.values()):
+                    if viewer.device != device:
+                        viewer.notify(False)
         notify(self._owner == device)
         self._apply_owner_size()
 
     def leave(self, client: object) -> None:
         """A browser closed. If it was the owner's last, nobody has the shell
-        until a device claims it: the others stay dimmed, nothing changes size
-        behind anyone's back."""
+        until a device claims it: the others stay covered (told it is free),
+        nothing changes size behind anyone's back. A phone whose connection
+        dropped comes back to a shell nobody took."""
         self._viewers.pop(client, None)
-        if not self._device_present(self._owner):
+        if self._owner is not None and not self._device_present(self._owner):
             self._owner = None
+            for viewer in list(self._viewers.values()):
+                viewer.notify(False, free=True)
 
     def claim(self, device: str) -> None:
         """This device takes the shell; every other one is told it lost it."""

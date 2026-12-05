@@ -76,6 +76,16 @@
      tab's host is visible; the rest stay mounted so their PTY output keeps
      landing in scrollback while you are looking elsewhere. -->
 <main class="terminal-wrap" id="terminal-wrap"></main>
+<!-- The active tab's shell is in use on another device: this covers the
+     path, the files and the terminal (not the tabs or the top bar) until
+     "Use here". Wired by app.js. -->
+<div class="owner-cover" id="owner-cover" hidden>
+  <div class="owner-cover-card">
+    <div class="owner-cover-title" id="owner-cover-title">In use on another device</div>
+    <div class="owner-cover-text" id="owner-cover-text"></div>
+    <button class="owner-cover-button" id="owner-cover-button" type="button">Use here</button>
+  </div>
+</div>
 <!-- Keys a phone keyboard lacks. Shown on touch screens only; built by app.js. -->
 <div class="keybar" id="keybar" role="toolbar" aria-label="Terminal keys"></div>
 <!-- Compose box (touch screens, line mode): the phone keyboard writes here,
