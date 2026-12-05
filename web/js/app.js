@@ -219,7 +219,10 @@ function activateTab(id) {
   setCtrl(false);
   control = tab.control;
 
-  tabs.forEach((entry) => entry.host.classList.toggle("is-active", entry.id === id));
+  tabs.forEach((entry) => {
+    entry.host.classList.toggle("is-active", entry.id === id);
+    if (entry.terminal) entry.terminal.setVisible(entry.id === id);
+  });
   requestAnimationFrame(() => {
     // Normally already resolved by the time a click can land here — see
     // createTab()'s tab.ready — but a tab clicked the instant it appears is

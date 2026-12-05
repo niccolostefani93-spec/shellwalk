@@ -31,6 +31,7 @@ import termios
 import time
 import uuid
 from collections import deque
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
@@ -248,6 +249,16 @@ class TmuxViewer:
         if self.alive:
             _set_winsize(self.fd, rows, cols)
 
+    def nudge(self) -> None:
+        """Make this the client tmux sizes the pane for (window-size latest).
+        A resize does that, but the kernel sends no SIGWINCH when the size is
+        unchanged, so send it ourselves: tmux re-reads the size either way."""
+        if self.alive:
+            try:
+                os.kill(self.pid, signal.SIGWINCH)
+            except OSError:
+                pass
+
     def close(self) -> None:
         """Detach this client. The shell and the other devices carry on.
 
@@ -305,6 +316,15 @@ def unsafe_text(text: str, execute: bool) -> str:
     return ""
 
 
+@dataclass
+class _Viewer:
+    """One browser showing a shell (see PtySession.join())."""
+    device: str
+    size: tuple[int, int]
+    notify: Callable[[bool], None]
+    apply_size: Callable[[int, int], None]
+
+
 class PtySession:
     def __init__(
         self,
@@ -338,9 +358,10 @@ class PtySession:
         # True after a browser scrolls in tmux (which may have entered
         # copy-mode); cleared on the next keyboard input after cancelling it.
         self.tmux_scrolled = False
-        # Without tmux: each browser's terminal size, and whose size the PTY has.
-        self._client_sizes: dict[object, tuple[int, int]] = {}
-        self._size_owner: object | None = None
+        # The browsers showing this shell, and which device has it. One device
+        # at a time: the others show "In use on another device" (see claim()).
+        self._viewers: dict[object, _Viewer] = {}
+        self._owner: str | None = None
 
         # What the shell itself needs: a marker, plus the assistant's address.
         shell_env = {"SHELLWALK": "1", "COLORTERM": "truecolor",
@@ -506,37 +527,63 @@ class PtySession:
             return
         _set_winsize(self.fd, rows, cols)
 
-    # A shell without tmux has one PTY, so one size, however many browsers
-    # show it. The device that typed last decides it: the one in your hands.
-    # A browser that only resizes (a phone keyboard opening, a window being
-    # dragged) no longer pulls the size away from the device being used.
+    # A terminal has one size, however many browsers show it, so one device
+    # at a time has the shell: the one that opened it last or asked for it
+    # ("Use here"). Its size is the shell's size and only it can type; the
+    # other devices show the shell dimmed, "In use on another device".
+    # Ownership is by device (one page load), not by socket, so a phone
+    # reconnecting after a dropped connection is still the same device.
 
-    def client_resize(self, client: object, rows: int, cols: int) -> None:
-        sizes = self._client_sizes
-        sizes[client] = (rows, cols)
-        owner = self._size_owner
-        if owner is None or owner not in sizes:
-            self._size_owner = client
-            owner = client
-        if owner is client:
-            self.resize(rows, cols)
+    def join(self, client: object, device: str, rows: int, cols: int,
+             notify: Callable[[bool], None], apply_size: Callable[[int, int], None]) -> None:
+        """A browser opened this shell. It takes the shell only if no device
+        has it; otherwise it waits, passive, until it claims."""
+        self._viewers[client] = _Viewer(device, (rows, cols), notify, apply_size)
+        if not self._device_present(self._owner):
+            self._owner = device
+        notify(self._owner == device)
+        self._apply_owner_size()
 
-    def client_input(self, client: object) -> None:
-        sizes = self._client_sizes
-        if self._size_owner is client:
+    def leave(self, client: object) -> None:
+        """A browser closed. If it was the owner's last, nobody has the shell
+        until a device claims it: the others stay dimmed, nothing changes size
+        behind anyone's back."""
+        self._viewers.pop(client, None)
+        if not self._device_present(self._owner):
+            self._owner = None
+
+    def claim(self, device: str) -> None:
+        """This device takes the shell; every other one is told it lost it."""
+        previous, self._owner = self._owner, device
+        for viewer in list(self._viewers.values()):
+            mine = viewer.device == device
+            if mine or viewer.device == previous:
+                viewer.notify(mine)
+        self._apply_owner_size()
+
+    def owns(self, device: str) -> bool:
+        return self._owner == device
+
+    def viewer_resize(self, client: object, rows: int, cols: int) -> None:
+        viewer = self._viewers.get(client)
+        if viewer is None:
             return
-        self._size_owner = client
-        if client in sizes:
-            self.resize(*sizes[client])
+        viewer.size = (rows, cols)
+        if viewer.device == self._owner:
+            viewer.apply_size(rows, cols)
 
-    def client_gone(self, client: object) -> None:
-        sizes = self._client_sizes
-        sizes.pop(client, None)
-        if self._size_owner is client:
-            self._size_owner = None
-            if sizes:                   # hand the size to a device still open
-                self._size_owner, size = next(reversed(sizes.items()))
-                self.resize(*size)
+    def reassert_owner_size(self) -> None:
+        self._apply_owner_size()
+
+    def _device_present(self, device: str | None) -> bool:
+        return device is not None and any(v.device == device for v in self._viewers.values())
+
+    def _apply_owner_size(self) -> None:
+        # The owner's most recently opened browser decides.
+        for viewer in reversed(list(self._viewers.values())):
+            if viewer.device == self._owner:
+                viewer.apply_size(*viewer.size)
+                return
 
     # ------------------------------------------------------------ inspection
 

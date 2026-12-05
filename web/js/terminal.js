@@ -6,7 +6,7 @@
 
 // xterm ships as UMD bundles loaded from /static/vendor, so it arrives on
 // window rather than as a module. Wait for the deferred scripts to land.
-import { copyToClipboard } from "./ui.js";
+import { copyToClipboard, el } from "./ui.js";
 
 function vendorReady() {
   if (window.Terminal) return Promise.resolve();
@@ -20,6 +20,11 @@ function vendorReady() {
     tick();
   });
 }
+
+// This page load, as the server sees it. One device at a time has a shell
+// (its size, its keyboard); a reconnect keeps the same id, so a dropped
+// connection does not cost this device the shell.
+const DEVICE_ID = Array.from({ length: 4 }, () => Math.random().toString(36).slice(2, 8)).join("");
 
 const THEME = {
   background: "#10141a",
@@ -55,6 +60,12 @@ export class TerminalSurface {
     this.socket = null;
     this.retry = 0;
     this.closed = false;
+    // Ownership (see server PtySession.claim()): `mine` is what the server
+    // last said; `displaced` means another device took the shell from this
+    // one, so it stays dimmed until "Use here", even after switching tabs.
+    this.visible = false;
+    this.mine = false;
+    this.displaced = false;
   }
 
   async start() {
@@ -121,6 +132,7 @@ export class TerminalSurface {
     // inputFilter lets the phone key bar's sticky Ctrl turn the next typed
     // character into its control code.
     this.term.onData((data) => {
+      if (this.displaced) return;
       const out = this.inputFilter ? this.inputFilter(data) : data;
       if (out) this.send({ type: "input", data: out });
     });
@@ -140,12 +152,23 @@ export class TerminalSurface {
     });
     observer.observe(this.host);
 
+    this.cover = el("div", { class: "term-cover", hidden: true }, [
+      el("div", { class: "term-cover-card" }, [
+        el("div", { class: "term-cover-title", text: "In use on another device" }),
+        el("div", { class: "term-cover-text", text: "This shell is open on another device, which sets its size. You can watch it here." }),
+        el("button", { class: "term-cover-button", type: "button", text: "Use here", onclick: () => this.claim() }),
+      ]),
+    ]);
+    this.host.append(this.cover);
+
     this.connect();
   }
 
   connect() {
     const protocol = location.protocol === "https:" ? "wss" : "ws";
-    const suffix = this.sessionId ? `?session=${encodeURIComponent(this.sessionId)}` : "";
+    const query = new URLSearchParams({ client: DEVICE_ID });
+    if (this.sessionId) query.set("session", this.sessionId);
+    const suffix = `?${query}`;
     this.socket = new WebSocket(`${protocol}://${location.host}/ws/terminal${suffix}`);
     this.socket.binaryType = "arraybuffer";
 
@@ -167,6 +190,8 @@ export class TerminalSurface {
           this.connectedOnce = true;
           this.sessionId = message.id;
           if (this.onSession) this.onSession(message);
+        } else if (message.type === "owner") {
+          this.setOwner(!!message.mine);
         } else if (message.type === "closed") {
           // The shell was ended (its tab closed on another device, or it is
           // gone): stop reconnecting, the app drops the tab.
@@ -189,6 +214,31 @@ export class TerminalSurface {
       const delay = Math.min(8000, 400 * 2 ** Math.min(this.retry, 5));
       setTimeout(() => this.connect(), delay);
     };
+  }
+
+  setOwner(mine) {
+    // Losing the shell this device had means another device took it. A tab
+    // that never had it (opened in the background) just takes it when shown.
+    if (!mine && this.mine) this.displaced = true;
+    if (mine) this.displaced = false;
+    this.mine = mine;
+    this.cover.hidden = !this.displaced;
+    if (this.displaced && this.term) this.term.blur();
+    if (!mine && !this.displaced && this.visible) this.claim();
+  }
+
+  /** The tab is on screen here (or not): a tab you look at is yours, unless another device took it from you. */
+  setVisible(visible) {
+    this.visible = visible;
+    if (visible && !this.mine && !this.displaced) this.claim();
+  }
+
+  /** "Use here": take the shell; other devices showing it are dimmed. */
+  claim() {
+    this.displaced = false;
+    if (this.cover) this.cover.hidden = true;
+    this.send({ type: "claim" });
+    if (this.term) this.term.focus();
   }
 
   activateLink(uri) {
@@ -233,7 +283,7 @@ export class TerminalSurface {
    * sending nothing, while the socket is down, so the box can keep the line.
    */
   submitLine(text) {
-    if (!this.connected()) return false;
+    if (!this.connected() || this.displaced) return false;
     if (text) {
       let body = text.replace(/\r\n?/g, "\n");
       if (body.includes("\n")) {
@@ -306,6 +356,7 @@ export class TerminalSurface {
 
   /** Send bytes as if typed, e.g. from the phone key bar. */
   sendInput(data) {
+    if (this.displaced) return;
     this.send({ type: "input", data });
   }
 

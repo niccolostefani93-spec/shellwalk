@@ -484,6 +484,39 @@ button { cursor: pointer; }
   display: none;
 }
 .term-host.is-active { display: block; }
+
+/* Another device has this shell: dimmed, still readable, one way back. */
+.term-cover {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: rgba(16, 20, 26, 0.62);
+}
+.term-cover[hidden] { display: none; }
+.term-cover-card {
+  max-width: 340px;
+  padding: 18px 20px;
+  text-align: center;
+  background: var(--panel);
+  border: 1px solid var(--rule);
+  border-radius: 4px;
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.45);
+}
+.term-cover-title { color: var(--ink); font-weight: 600; margin-bottom: 6px; }
+.term-cover-text { color: var(--ink-dim); margin-bottom: 14px; }
+.term-cover-button {
+  padding: 7px 18px;
+  color: var(--ground);
+  background: var(--amber);
+  border: 0;
+  border-radius: 3px;
+  font-weight: 600;
+}
+.term-cover-button:hover { filter: brightness(1.08); }
 .xterm .xterm-viewport { background: transparent !important; }
 
 /* --------------------------------------------------------------- menus */

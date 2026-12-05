@@ -8,6 +8,7 @@ import os
 import re
 import tempfile
 import time
+import uuid
 import zipfile
 from pathlib import Path
 from typing import Any
@@ -78,7 +79,8 @@ _COPY_MODE_NAV = {b"\x1b[5~", b"\x1b[6~"}  # PageUp, PageDown
 # ------------------------------------------------------------------- terminal
 
 @app.websocket("/ws/terminal")
-async def terminal_socket(ws: WebSocket, session: str | None = Query(None)) -> None:
+async def terminal_socket(ws: WebSocket, session: str | None = Query(None),
+                          client: str | None = Query(None)) -> None:
     await ws.accept()
     settings = load_settings()
     loop = asyncio.get_running_loop()
@@ -106,7 +108,10 @@ async def terminal_socket(ws: WebSocket, session: str | None = Query(None)) -> N
             pty_session = registry.create(
                 **shell_options, use_tmux=bool(settings.get("tmux_sessions", False)))
 
-    outbox: asyncio.Queue[bytes | None] = asyncio.Queue()
+    # Which device this is: one page load, the same across its reconnects.
+    # Only one device at a time has a shell (see PtySession.claim()).
+    device = (client or "")[:64] or uuid.uuid4().hex
+    outbox: asyncio.Queue[bytes | dict | None] = asyncio.Queue()
 
     def on_output(data: bytes) -> None:
         loop.call_soon_threadsafe(outbox.put_nowait, data)
@@ -141,17 +146,35 @@ async def terminal_socket(ws: WebSocket, session: str | None = Query(None)) -> N
         # tmux runs in the alternate screen with mouse on, so tmux itself holds
         # and scrolls the full history cleanly without corrupting xterm's buffer.
         viewer = TmuxViewer(pty_session.id, rows, cols)
-        pty_session.resize(rows, cols)
         viewer.start(loop, on_output, on_exit=lambda: on_output(b""))
     else:
         pty_session.add_listener(on_output)
-        pty_session.client_resize(ws, rows, cols)
         if resumed:
             history = pty_session.scrollback()
             if history:
                 await ws.send_bytes(history)
 
     size = [rows, cols]
+
+    def notify(mine: bool) -> None:
+        loop.call_soon_threadsafe(outbox.put_nowait, {"type": "owner", "mine": mine})
+
+    def apply_size(r: int, c: int) -> None:
+        """This browser has the shell: the shell takes its size."""
+        if viewer is None:
+            pty_session.resize(r, c)
+            return
+        # The shell's own tmux client and ours, at our size; then make ours
+        # the latest client, the one tmux sizes the pane for.
+        pty_session.resize(r, c)
+        viewer.resize(r, c)
+        viewer.nudge()
+
+    pty_session.join(ws, device, rows, cols, notify, apply_size)
+    if viewer is not None and not pty_session.owns(device):
+        # Attaching made our tmux client the latest; give the pane back to
+        # the owner's size once the attach has gone through.
+        loop.call_later(0.5, pty_session.reassert_owner_size)
 
     def handle(parsed: dict) -> None:
         kind = parsed.get("type")
@@ -161,12 +184,17 @@ async def terminal_socket(ws: WebSocket, session: str | None = Query(None)) -> N
         elif kind == "resize":
             r, c = int(parsed.get("rows", 24)), int(parsed.get("cols", 80))
             size[0], size[1] = r, c
-            if viewer is not None:
-                viewer.resize(r, c)
-            else:
-                pty_session.client_resize(ws, r, c)
+            pty_session.viewer_resize(ws, r, c)
+        elif kind == "claim":
+            pty_session.claim(device)
 
     def write_raw(data: bytes) -> None:
+        if not pty_session.owns(device):
+            # Dimmed on this device: nothing it sends reaches the shell. Only
+            # our own tmux client's replies to its terminal queries pass.
+            if viewer is not None and _TERM_REPLY.match(data):
+                viewer.write(data)
+            return
         if viewer is not None:
             # The shell's own tmux client takes the size of the device typing,
             # so text the app types into it (a panel action) does not pull
@@ -182,7 +210,6 @@ async def terminal_socket(ws: WebSocket, session: str | None = Query(None)) -> N
                     pty_session.tmux_scrolled = False
             viewer.write(data)
         else:
-            pty_session.client_input(ws)
             pty_session.write(data)
 
     async def pump_out() -> None:
@@ -192,6 +219,9 @@ async def terminal_socket(ws: WebSocket, session: str | None = Query(None)) -> N
                 await ws.send_json({"type": "closed", "id": pty_session.id})
                 await ws.close(1000)
                 return
+            if isinstance(data, dict):
+                await ws.send_json(data)
+                continue
             if data == b"":             # our tmux client ended
                 if tmux_has(pty_session.id):
                     await ws.close(1011)    # the browser reconnects
@@ -231,7 +261,7 @@ async def terminal_socket(ws: WebSocket, session: str | None = Query(None)) -> N
             viewer.close()
         else:
             pty_session.remove_listener(on_output)
-            pty_session.client_gone(ws)
+        pty_session.leave(ws)
         pty_session.remove_close_callback(on_closed)
         # The shell survives a closed socket or browser: it is still one of
         # the open tabs (see /api/workspace). Only closing its tab ends it.

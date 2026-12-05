@@ -607,23 +607,44 @@ def test_assistant_sees_only_the_previous_command():
     assert len(block) == 32          # prompt line, "left out" note, last 30 lines
 
 
-def test_without_tmux_the_device_typing_decides_the_size():
-    """Phone and computer on one PTY: a resize alone (a phone keyboard
-    opening) must not pull the size away from the device in use."""
+def test_one_device_at_a_time_has_the_shell():
+    """Phone and computer on one shell: the device that has it decides the
+    size; the other is told it lost it and its resizes change nothing,
+    until it claims the shell back ("Use here")."""
     session = PtySession(shell="/bin/bash", cwd="/tmp")
     try:
-        size = lambda: os.get_terminal_size(session.fd)
-        pc, phone = object(), object()
-        session.client_resize(pc, 40, 160)
-        assert tuple(size()) == (160, 40)
-        session.client_resize(phone, 33, 44)
-        assert tuple(size()) == (160, 40)       # the phone only resized
-        session.client_input(phone)
-        assert tuple(size()) == (44, 33)        # now it typed
-        session.client_resize(pc, 40, 170)
-        assert tuple(size()) == (44, 33)
-        session.client_gone(phone)
-        assert tuple(size()) == (170, 40)       # the device left keeps going
+        size = lambda: tuple(os.get_terminal_size(session.fd))
+        told: dict[str, list[bool]] = {"pc": [], "phone": []}
+
+        def join(sock, device, rows, cols):
+            session.join(sock, device, rows, cols, told[device].append,
+                         lambda r, c: session.resize(r, c))
+
+        pc, phone, phone_again = object(), object(), object()
+        join(pc, "pc", 40, 160)
+        assert told["pc"] == [True] and size() == (160, 40)
+        join(phone, "phone", 33, 44)
+        assert told["phone"] == [False] and size() == (160, 40)   # waits
+        session.viewer_resize(phone, 30, 44)
+        assert size() == (160, 40)                # a passive resize: nothing
+
+        session.claim("phone")                    # opened on the phone
+        assert told == {"pc": [True, False], "phone": [False, True]}
+        assert size() == (44, 30) and session.owns("phone")
+        assert not session.owns("pc")
+        session.viewer_resize(pc, 40, 170)
+        assert size() == (44, 30)
+
+        # The phone's connection drops and comes back: same device, still its.
+        session.leave(phone)
+        join(phone_again, "phone", 30, 44)
+        assert session.owns("phone") and told["phone"][-1] is True
+
+        # The phone closes: nobody has it, nothing resizes on its own.
+        session.leave(phone_again)
+        assert not session.owns("pc") and size() == (44, 30)
+        session.claim("pc")                       # "Use here" on the computer
+        assert size() == (170, 40) and told["pc"][-1] is True
     finally:
         session.close()
 
