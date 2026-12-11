@@ -191,7 +191,7 @@ button { cursor: pointer; }
 }
 
 .crumb button {
-  padding: 0 14px 0 10px;
+  padding: 0 4px 0 10px;
   height: 100%;
   color: var(--ink-dim);
   letter-spacing: 0.02em;
@@ -199,19 +199,63 @@ button { cursor: pointer; }
 }
 .crumb button:hover { color: var(--cyan); }
 
-/* chevron divider, drawn not typed, so it stays crisp at any zoom */
-.crumb::after {
+/* chevron divider, drawn not typed, so it stays crisp at any zoom. In the
+   main path bar it is a button (opens the path field) with a finger-sized
+   hit area around the small mark. */
+.crumb .crumb-sep {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  align-self: stretch;
+  width: 18px;
+  padding: 0;
+  margin-right: 2px;
+  flex: 0 0 auto;
+  background: none;
+  border: 0;
+}
+.crumb-sep::before {
   content: "";
   width: 7px;
-  align-self: center;
   height: 7px;
+  margin-left: -6px;
   border-right: 1px solid var(--ink-faint);
   border-top: 1px solid var(--ink-faint);
   transform: rotate(45deg);
-  margin-right: 4px;
-  flex: 0 0 auto;
 }
-.crumb:last-child::after { display: none; }
+button.crumb-sep { cursor: text; }
+button.crumb-sep:hover::before { border-color: var(--cyan); }
+@media (hover: none) { .crumb button.crumb-sep { width: 28px; } }
+
+/* The main path bar takes the free width, so its empty part is a target too. */
+#crumbs { flex: 1 1 auto; cursor: text; }
+/* Always some empty bar after the last segment, even when a long path fills
+   it on a phone (it scrolls to the end): the tap target for the field. */
+#crumbs::after { content: ""; flex: 1 0 32px; }
+#crumbs.is-editing::after { display: none; }
+#crumbs .crumb button:not(.crumb-sep) { cursor: pointer; }
+.crumbs.is-editing { overflow: visible; }
+.crumb-edit {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 4px 0;
+}
+.crumb-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  font: inherit;
+  color: var(--ink);
+  background: var(--ground);
+  border: 1px solid var(--amber);
+  padding: 3px 8px;
+  outline: none;
+}
+.crumb-input.is-invalid { border-color: var(--danger); }
+.crumb-error { color: var(--danger); white-space: nowrap; flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; }
+.crumb-error:empty { display: none; }
 .crumb:last-child button {
   color: var(--amber);
   font-weight: 700;

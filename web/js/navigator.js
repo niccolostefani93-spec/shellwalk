@@ -74,6 +74,12 @@ export class Navigator {
     this.multiSelect = Boolean(options.multiSelect);
     this.onContextMany = options.onContextMany || null;
     this.downloadManyUrl = options.downloadManyUrl || null;
+    // async (typed text) => error message, or null once it went there. Given,
+    // the path bar turns into a text field: double-click its empty part (one
+    // tap on a touch screen) or click a chevron, like a file manager's.
+    this.onPathSubmit = options.onPathSubmit || null;
+    this.editing = false;
+    this.crumbsListing = null;
     // Selected entries by path, and where a Shift-click range starts.
     this.selected = new Set();
     this.anchor = null;
@@ -88,7 +94,22 @@ export class Navigator {
     });
     if (this.crumbs) {
       this.crumbs.addEventListener("contextmenu", (event) => {
+        if (this.editing) return; // the field keeps the browser's own copy/paste menu
         if (this.onContext) this.onContext(event, null);
+      });
+    }
+    if (this.crumbs && this.onPathSubmit) {
+      const onEmpty = (event) => !this.editing && !event.target.closest("button, input");
+      this.crumbs.addEventListener("dblclick", (event) => {
+        if (onEmpty(event)) this.editPath();
+      });
+      this.crumbs.addEventListener("click", (event) => {
+        if (this.editing) return;
+        if (event.target.closest(".crumb-sep")) { this.editPath(); return; }
+        // No double-tap on a phone: one tap on the empty part is enough there.
+        const touch = event.pointerType === "touch"
+          || (!event.pointerType && window.matchMedia("(hover: none)").matches);
+        if (touch && onEmpty(event)) this.editPath();
       });
     }
     if (this.multiSelect) {
@@ -162,8 +183,10 @@ export class Navigator {
 
   renderCrumbs(listing) {
     if (!this.crumbs) return;
+    this.crumbsListing = listing;
+    if (this.editing) return; // drawn when the field closes
     const segments = listing.segments || [];
-    this.crumbs.replaceChildren(...segments.map((segment) => {
+    this.crumbs.replaceChildren(...segments.map((segment, index) => {
       const button = el("button", {
         text: segment.label,
         title: segment.path,
@@ -180,10 +203,74 @@ export class Navigator {
           this.setEntryDrag(event, { dir: true, name, path: segment.path });
         });
       }
-      return el("li", { class: "crumb" }, [button]);
+      // The chevron between segments: a button that opens the path field
+      // where the bar is editable, plain drawing elsewhere (Move picker).
+      const last = index === segments.length - 1;
+      const sep = last ? null : this.onPathSubmit
+        ? el("button", { class: "crumb-sep", type: "button", title: "Edit the path",
+                         "aria-label": "Edit the path" })
+        : el("span", { class: "crumb-sep", "aria-hidden": "true" });
+      return el("li", { class: "crumb" }, [button, sep]);
     }));
     // Keep the deepest segment in view when the path is long.
     this.crumbs.scrollLeft = this.crumbs.scrollWidth;
+  }
+
+  /** Swap the segments for a text field holding the whole path, selected. */
+  editPath() {
+    if (this.editing || !this.onPathSubmit || !this.crumbs) return;
+    this.editing = true;
+    const input = el("input", { class: "crumb-input", type: "text", spellcheck: "false",
+                                autocomplete: "off", autocapitalize: "off",
+                                "aria-label": "Folder path" });
+    input.value = (this.crumbsListing && this.crumbsListing.path) || "";
+    const error = el("span", { class: "crumb-error", role: "alert" });
+    this.crumbs.classList.add("is-editing");
+    this.crumbs.replaceChildren(el("li", { class: "crumb-edit" }, [input, error]));
+    let busy = false;
+    const close = () => {
+      if (!this.editing) return;
+      this.editing = false;
+      this.crumbs.classList.remove("is-editing");
+      if (this.crumbsListing) this.renderCrumbs(this.crumbsListing);
+      else this.crumbs.replaceChildren();
+    };
+    const fail = (message) => {
+      input.classList.add("is-invalid");
+      error.textContent = message;
+    };
+    input.addEventListener("input", () => {
+      input.classList.remove("is-invalid");
+      error.textContent = "";
+    });
+    input.addEventListener("keydown", async (event) => {
+      event.stopPropagation(); // Escape here is ours, not the sheet's or menu's
+      if (event.key === "Escape") {
+        event.preventDefault();
+        close();
+      } else if (event.key === "Enter") {
+        event.preventDefault();
+        if (busy) return;
+        busy = true;
+        let message;
+        try {
+          message = await this.onPathSubmit(input.value);
+        } catch (err) {
+          message = err.message || String(err);
+        }
+        busy = false;
+        if (!this.editing) return;
+        if (message) {
+          fail(message);
+          input.focus();
+        } else {
+          close();
+        }
+      }
+    });
+    input.addEventListener("blur", () => { if (!busy) close(); });
+    input.focus();
+    input.select();
   }
 
   renderGrid(listing, previousPath = null) {

@@ -1153,6 +1153,39 @@ async function inject(text, execute = false, options = {}) {
 /** Navigation always runs: the folder panel has to follow the shell. */
 const goTo = (path) => inject(`cd ${shellQuote(path)}`, true);
 
+// A path typed or pasted into the path bar, tidied: the quotes "Copy as
+// path" adds, a file:// address, a relative path (from the current folder).
+// "~" stays as typed: the server expands it.
+function cleanTypedPath(raw) {
+  let text = raw.trim();
+  const quoted = /^(["'])(.*)\1$/s.exec(text);
+  if (quoted) text = quoted[2].trim();
+  if (/^file:\/\//i.test(text)) {
+    try { text = decodeURIComponent(new URL(text).pathname); } catch { /* keep it */ }
+  }
+  if (text.length > 1) text = text.replace(/\/+$/, "");
+  if (!text) return "";
+  if (text.startsWith("/") || text === "~" || text.startsWith("~/")) return text;
+  const base = state.cwd || "/";
+  return `${base.replace(/\/+$/, "")}/${text}`;
+}
+
+// Enter in the path bar: check the place exists before typing anything into
+// the shell, so a typo shows on the field and not as a cd error. A file goes
+// to the folder that holds it.
+async function submitTypedPath(raw) {
+  const path = cleanTypedPath(raw);
+  if (!path) return "Type a folder path.";
+  const listing = await api.dir(path);
+  let target = listing.path;
+  if (listing.error) {
+    if (!/not a directory/i.test(listing.error)) return "No such folder.";
+    target = target.replace(/\/[^/]*$/, "") || "/";
+  }
+  goTo(target);
+  return null;
+}
+
 // Same rule as server/templating.py's shell_quote(): a name holding control
 // characters goes out as bash $'...' escapes, never as raw bytes the
 // terminal would act on (Ctrl-C, Enter, ESC).
@@ -2023,6 +2056,7 @@ async function main() {
     grid: dom.entries,
     emptyMessage: "This folder is empty.",
     onNavigate: goTo,
+    onPathSubmit: submitTypedPath,
     onOpenFile: openEntry,
     icons: () => state.settings.file_icons,
     downloadUrl: (entry) => new URL(api.downloadUrl(entry.path), window.location.href).href,
