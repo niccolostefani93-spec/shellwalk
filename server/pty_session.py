@@ -190,19 +190,33 @@ class TmuxViewer:
     the other sees; closing the tab ends it everywhere.
     """
 
-    def __init__(self, session_id: str, rows: int = 24, cols: int = 80) -> None:
+    def __init__(self, session_id: str, rows: int = 24, cols: int = 80,
+                 passive: bool = False) -> None:
+        """`passive`: this device only watches (another one has the shell), so
+        its client attaches with tmux's ignore-size flag and never sizes the
+        pane, not even for an instant while it attaches (see set_passive())."""
         environ = dict(os.environ)
         environ.pop("TMUX", None)
         environ["TERM"] = "xterm-256color"
         argv = ["tmux", "-L", TMUX_SOCKET, "-f", str(TMUX_CONF),
                 "attach-session", "-t", f"={tmux_name(session_id)}"]
-        pid, fd = pty.fork()
+        if passive:
+            argv[-2:-2] = ["-f", "ignore-size"]
+        self.passive = passive
+        # Our own PTY pair, so we know the client's tty: tmux names its
+        # clients by it (refresh-client -t).
+        fd, slave = os.openpty()
+        self.tty = os.ttyname(slave)
+        _set_winsize(fd, rows, cols)            # tmux starts at the right size
+        pid = os.fork()
         if pid == 0:  # child
             try:
-                _set_winsize(0, rows, cols)   # tmux starts at the right size
+                os.close(fd)
+                os.login_tty(slave)
                 os.execvpe(argv[0], argv, environ)
             except Exception:  # pragma: no cover - child process
                 os._exit(1)
+        os.close(slave)
         self.pid = pid
         self.fd = fd
         self.alive = True
@@ -248,6 +262,18 @@ class TmuxViewer:
     def resize(self, rows: int, cols: int) -> None:
         if self.alive:
             _set_winsize(self.fd, rows, cols)
+
+    def set_passive(self, passive: bool) -> None:
+        """A watching device's client does not count for the pane's size
+        (tmux's ignore-size); the device that has the shell's does."""
+        if not self.alive or passive == self.passive:
+            return
+        self.passive = passive
+        try:
+            _tmux("refresh-client", "-t", self.tty,
+                  "-f", "ignore-size" if passive else "!ignore-size", timeout=1.0)
+        except (OSError, subprocess.SubprocessError):
+            pass
 
     def nudge(self) -> None:
         """Make this the client tmux sizes the pane for (window-size latest).
@@ -570,6 +596,10 @@ class PtySession:
                 viewer.notify(mine)
         self._apply_owner_size()
 
+    def would_own(self, device: str) -> bool:
+        """Whether this device would have the shell if it opened it now."""
+        return self._owner == device or not self._device_present(self._owner)
+
     def owns(self, device: str) -> bool:
         return self._owner == device
 
@@ -580,9 +610,6 @@ class PtySession:
         viewer.size = (rows, cols)
         if viewer.device == self._owner:
             viewer.apply_size(rows, cols)
-
-    def reassert_owner_size(self) -> None:
-        self._apply_owner_size()
 
     def _device_present(self, device: str | None) -> bool:
         return device is not None and any(v.device == device for v in self._viewers.values())
@@ -683,7 +710,14 @@ class PtySession:
             except (OSError, subprocess.SubprocessError):
                 pass
         try:
-            os.killpg(os.getpgid(self.pid), signal.SIGHUP)
+            # Right after the fork the child may not have left our process
+            # group yet (its setsid() runs later): then the group is ours,
+            # and SIGHUP must go to the child alone, not to Shellwalk.
+            group = os.getpgid(self.pid)
+            if group == os.getpgrp():
+                os.kill(self.pid, signal.SIGHUP)
+            else:
+                os.killpg(group, signal.SIGHUP)
         except OSError:
             pass
         try:

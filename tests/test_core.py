@@ -696,6 +696,53 @@ def test_each_browser_gets_its_own_tmux_client():
         subprocess.run(["tmux", "-L", pty_session.TMUX_SOCKET, "kill-server"], capture_output=True)
 
 
+def test_a_watching_device_never_sizes_the_tmux_pane():
+    """A phone opening a shell the computer has attaches its tmux client with
+    ignore-size: the pane stays at the computer's size, not even flashing to
+    the phone's, until the phone takes it ("Use here")."""
+    import shutil
+    import subprocess
+    import pytest
+    from server import pty_session
+
+    if not shutil.which("tmux"):
+        pytest.skip("tmux not installed")
+    session = PtySession(shell="/bin/bash", cwd="/tmp", use_tmux=True)
+    viewers = []
+    try:
+        deadline = time.time() + 5
+        while not pty_session.tmux_has(session.id) and time.time() < deadline:
+            drain(session, 0.1)
+        session.resize(40, 160)
+
+        def window():
+            return pty_session._tmux("display-message", "-p", "-t",
+                                     f"={pty_session.tmux_name(session.id)}:",
+                                     "#{window_width}x#{window_height}").stdout.strip()
+
+        computer = pty_session.TmuxViewer(session.id, 40, 160)
+        viewers.append(computer)
+        drain(computer, 0.5)
+        assert window() == "160x40"
+        phone = pty_session.TmuxViewer(session.id, 30, 44, passive=True)
+        viewers.append(phone)
+        seen = set()
+        for _ in range(8):
+            drain(phone, 0.05)
+            seen.add(window())
+        assert seen == {"160x40"}
+        phone.set_passive(False)                  # "Use here" on the phone
+        computer.set_passive(True)
+        phone.nudge()
+        drain(phone, 0.4)
+        assert window() == "44x30"
+    finally:
+        for viewer in viewers:
+            viewer.close()
+        session.close()
+        subprocess.run(["tmux", "-L", pty_session.TMUX_SOCKET, "kill-server"], capture_output=True)
+
+
 def test_tailnet_peers_count_as_lan_only_on_a_tailnet_bind(monkeypatch):
     """Python's is_private leaves out 100.64.0.0/10, which once locked
     `setup --tailscale` users out of their own first sign-in."""

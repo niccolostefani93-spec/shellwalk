@@ -145,7 +145,11 @@ async def terminal_socket(ws: WebSocket, session: str | None = Query(None),
     if pty_session.tmux:
         # tmux runs in the alternate screen with mouse on, so tmux itself holds
         # and scrolls the full history cleanly without corrupting xterm's buffer.
-        viewer = TmuxViewer(pty_session.id, rows, cols)
+        # A device that only watches (another one has the shell) attaches
+        # without a say in the pane's size, so the owner's screen never
+        # flickers to the newcomer's size.
+        viewer = TmuxViewer(pty_session.id, rows, cols,
+                            passive=not pty_session.would_own(device))
         viewer.start(loop, on_output, on_exit=lambda: on_output(b""))
     else:
         pty_session.add_listener(on_output)
@@ -157,6 +161,8 @@ async def terminal_socket(ws: WebSocket, session: str | None = Query(None),
     size = [rows, cols]
 
     def notify(mine: bool, free: bool = False) -> None:
+        if viewer is not None:
+            viewer.set_passive(not mine)
         loop.call_soon_threadsafe(outbox.put_nowait,
                                   {"type": "owner", "mine": mine, "free": free})
 
@@ -172,10 +178,6 @@ async def terminal_socket(ws: WebSocket, session: str | None = Query(None),
         viewer.nudge()
 
     pty_session.join(ws, device, rows, cols, notify, apply_size)
-    if viewer is not None and not pty_session.owns(device):
-        # Attaching made our tmux client the latest; give the pane back to
-        # the owner's size once the attach has gone through.
-        loop.call_later(0.5, pty_session.reassert_owner_size)
 
     def handle(parsed: dict) -> None:
         kind = parsed.get("type")
