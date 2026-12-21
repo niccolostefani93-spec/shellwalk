@@ -219,6 +219,11 @@ above the keyboard rather than being covered by it.
 **⛶** next to it switches the browser to full screen, hiding its address bar
 and the system bars (on browsers that allow it; iPhone Safari does not).
 
+Over HTTPS (such as the tunnel) Shellwalk can be installed as an app: Chrome
+offers **Install app**, and it then opens full screen from its own home-screen
+icon. On iPhone use Safari › Share › **Add to Home Screen**. Over plain
+`http://` on the LAN browsers do not allow installing it.
+
 Drag the terminal with a finger to scroll back through the output; a flick
 keeps going. The drag is turned into mouse-wheel events on the terminal, so in
 vim, less or a full-screen program it does what the wheel does there. A tap

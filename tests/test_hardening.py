@@ -139,3 +139,27 @@ def test_service_ids_cannot_leave_the_services_folder():
     assert services.effective_config("..", "x") == {}
     with pytest.raises(ValueError):
         services.set_user_config("llm", "../echo", {})
+
+
+# --------------------------------------------------------------------- PWA
+
+def test_pwa_manifest_and_icons(auth_dir):
+    web = _local_client()
+    r = web.get("/static/manifest.webmanifest")
+    assert r.status_code == 200
+    assert "manifest+json" in r.headers.get("content-type", "")
+    manifest = r.json()
+    assert manifest["display"] == "standalone"
+    icons = manifest["icons"]
+    assert any("512x512" in icon.get("sizes", "") for icon in icons)
+    for icon in icons:
+        assert web.get(icon["src"]).status_code == 200, icon["src"]
+
+
+def test_pwa_service_worker(auth_dir):
+    web = _local_client()
+    r = web.get("/sw.js")
+    assert r.status_code == 200
+    assert "javascript" in r.headers.get("content-type", "")
+    assert 'addEventListener("fetch"' not in r.text
+    assert "addEventListener('fetch'" not in r.text

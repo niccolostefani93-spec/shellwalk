@@ -1,6 +1,7 @@
 // Shellwalk — application wiring.
 
 import { api } from "./api.js";
+import "./pwa.js";
 import { Navigator } from "./navigator.js";
 import { TerminalSurface } from "./terminal.js";
 import { startTour, seenInThisBrowser } from "./tour.js";

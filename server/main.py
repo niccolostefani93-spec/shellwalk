@@ -1361,6 +1361,18 @@ async def index() -> HTMLResponse:
     return HTMLResponse(versioned_page((WEB_DIR / "index.html").read_text()))
 
 
+@app.get("/sw.js")
+async def service_worker() -> FileResponse:
+    # Served at the root so the worker can control "/"; a file under /static/
+    # would be scoped to /static/ only. Behind the gate is fine: the signed-in
+    # page registers it and same-origin worker fetches carry cookies.
+    return FileResponse(
+        WEB_DIR / "sw.js",
+        media_type="application/javascript",
+        headers={"Cache-Control": "no-cache"},
+    )
+
+
 class AppStatic(StaticFiles):
     """Static files that always revalidate.
 
