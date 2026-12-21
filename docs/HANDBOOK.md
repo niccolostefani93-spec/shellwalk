@@ -222,7 +222,10 @@ and the system bars (on browsers that allow it; iPhone Safari does not).
 Over HTTPS (such as the tunnel) Shellwalk can be installed as an app: Chrome
 offers **Install app**, and it then opens full screen from its own home-screen
 icon. On iPhone use Safari › Share › **Add to Home Screen**. Over plain
-`http://` on the LAN browsers do not allow installing it.
+`http://` on the LAN browsers do not allow installing it. Once installed from
+Chrome on Android, Shellwalk also appears in the Share menu; shared files go
+to the current folder of the terminal in the foreground, after a confirmation
+that also lets you pick another folder.
 
 Drag the terminal with a finger to scroll back through the output; a flick
 keeps going. The drag is turned into mouse-wheel events on the terminal, so in

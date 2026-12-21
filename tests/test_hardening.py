@@ -161,5 +161,23 @@ def test_pwa_service_worker(auth_dir):
     r = web.get("/sw.js")
     assert r.status_code == 200
     assert "javascript" in r.headers.get("content-type", "")
-    assert 'addEventListener("fetch"' not in r.text
-    assert "addEventListener('fetch'" not in r.text
+    assert 'addEventListener("fetch"' in r.text or "addEventListener('fetch'" in r.text
+    assert "/share-target" in r.text
+
+
+def test_pwa_share_target_manifest(auth_dir):
+    web = _local_client()
+    r = web.get("/static/manifest.webmanifest")
+    assert r.status_code == 200
+    target = r.json()["share_target"]
+    assert target["action"] == "/share-target"
+    assert target["method"] == "POST"
+    assert target["enctype"] == "multipart/form-data"
+    assert any(param["name"] == "files" for param in target["params"]["files"])
+
+
+def test_pwa_share_target_fallback(auth_dir):
+    web = _local_client()
+    r = web.post("/share-target", follow_redirects=False)
+    assert r.status_code == 303
+    assert r.headers["location"] == "/?share=unavailable"

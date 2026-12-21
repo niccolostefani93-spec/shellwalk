@@ -2,6 +2,7 @@
 
 import { api } from "./api.js";
 import "./pwa.js";
+import { takeSharedFiles } from "./share.js";
 import { Navigator } from "./navigator.js";
 import { TerminalSurface } from "./terminal.js";
 import { startTour, seenInThisBrowser } from "./tour.js";
@@ -70,6 +71,9 @@ let navigator = null;
 // Closing a *tab* ends its shell for good. Only which tab was on screen is
 // remembered per browser, so a reload lands where you were.
 const ACTIVE_KEY = "shellwalk_active_session";
+// sessionStorage is empty when Android cold-starts the app for a share launch,
+// so mirror the active session into localStorage as a fallback.
+const LAST_ACTIVE_KEY = "shellwalk_last_active_session";
 
 let tabs = [];
 let activeTabId = null;
@@ -89,7 +93,10 @@ function newTabId() {
 function persistTabs() {
   const tab = activeTab();
   try {
-    if (tab && tab.sessionId) sessionStorage.setItem(ACTIVE_KEY, tab.sessionId);
+    if (tab && tab.sessionId) {
+      sessionStorage.setItem(ACTIVE_KEY, tab.sessionId);
+      localStorage.setItem(LAST_ACTIVE_KEY, tab.sessionId);
+    }
   } catch { /* private mode */ }
 }
 
@@ -2088,7 +2095,9 @@ async function main() {
   // activateTab() below has a real terminal to fit and focus.
   await Promise.allSettled(restored.map((tab) => tab.ready));
   let lastActive = null;
-  try { lastActive = sessionStorage.getItem(ACTIVE_KEY); } catch { /* private mode */ }
+  try {
+    lastActive = sessionStorage.getItem(ACTIVE_KEY) || localStorage.getItem(LAST_ACTIVE_KEY);
+  } catch { /* private mode */ }
   const first = tabs.find((tab) => tab.sessionId && tab.sessionId === lastActive) || tabs[0];
   if (first) activateTab(first.id);
 
@@ -2097,6 +2106,90 @@ async function main() {
     if (seenInThisBrowser()) markTourSeen();
     else setTimeout(openTour, 700);
   }
+
+  const shareState = new URLSearchParams(location.search).get("share");
+  if (shareState) handleIncomingShare(shareState);
+}
+
+function waitForCwd(timeoutMs = 10000) {
+  // On connect the control socket first lists the start folder and only a
+  // poll later (cwd_poll_ms, 250ms) the shell's real one: take the folder
+  // only once it has held still for 800ms.
+  return new Promise((resolve) => {
+    const deadline = Date.now() + timeoutMs;
+    let seen = null;
+    let since = 0;
+    const check = () => {
+      if (state.cwd !== seen) { seen = state.cwd; since = Date.now(); }
+      if (seen && Date.now() - since >= 800) { resolve(seen); return; }
+      if (Date.now() >= deadline) { resolve(seen); return; }
+      setTimeout(check, 100);
+    };
+    check();
+  });
+}
+
+function confirmShare(count, folder) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (choice) => {
+      if (settled) return;
+      settled = true;
+      dismissSheet();
+      resolve(choice);
+    };
+    const label = count === 1 ? "1 file" : `${count} files`;
+    sheet({
+      title: "Save shared files",
+      narrow: true,
+      body: sheetBody([
+        el("p", {
+          text: `Save ${label} to ${folder}?`,
+          style: "margin:0;color:var(--ink-dim);word-break:break-word;",
+        }),
+      ]),
+      footer: sheetFoot([
+        el("button", { class: "btn", text: "Cancel", onClick: () => finish("cancel") }),
+        el("button", { class: "btn", text: "Other folder\u2026", onClick: () => finish("other") }),
+        el("button", { class: "btn btn--primary", text: "Save", onClick: () => finish("save") }),
+      ]),
+      onClose: () => { if (!settled) { settled = true; resolve("cancel"); } },
+    });
+  });
+}
+
+async function handleIncomingShare(shareState) {
+  // Drop the query immediately so a reload does not re-trigger the share flow.
+  history.replaceState(null, "", "/");
+
+  if (shareState === "unavailable") {
+    toast("Sharing needs the app to have been opened once; open Shellwalk and share again.", "warning");
+    return;
+  }
+  if (shareState === "empty") {
+    toast("Nothing was shared.", "info");
+    return;
+  }
+
+  const files = await takeSharedFiles();
+  if (!files.length) {
+    toast("Nothing was shared.", "info");
+    return;
+  }
+
+  const cwd = await waitForCwd(10000);
+  if (!cwd) {
+    toast("The terminal did not report its folder.", "error");
+    return;
+  }
+
+  const choice = await confirmShare(files.length, cwd);
+  let target = null;
+  if (choice === "save") target = cwd;
+  else if (choice === "other") target = await pickFolder({ start: cwd, confirmLabel: "Save here" });
+  if (!target) return;
+
+  await uploadDropped(files.map((file) => ({ file, relpath: "" })), target);
 }
 
 main();

@@ -16,7 +16,7 @@ from typing import Any
 from fastapi import (FastAPI, File, Form, HTTPException, Query, Request,
                      UploadFile, WebSocket, WebSocketDisconnect)
 from fastapi.responses import (StreamingResponse, FileResponse, HTMLResponse, JSONResponse,
-                               Response)
+                               RedirectResponse, Response)
 from fastapi.staticfiles import StaticFiles
 from starlette.background import BackgroundTask
 
@@ -1371,6 +1371,12 @@ async def service_worker() -> FileResponse:
         media_type="application/javascript",
         headers={"Cache-Control": "no-cache"},
     )
+
+
+@app.post("/share-target")
+async def share_target_fallback() -> RedirectResponse:
+    # Only reached if the service worker was not active to intercept the share POST.
+    return RedirectResponse("/?share=unavailable", status_code=303)
 
 
 class AppStatic(StaticFiles):
