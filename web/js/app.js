@@ -873,6 +873,7 @@ function withModifiers(data) {
 }
 
 const KEYS = [
+  { label: "\u{1f4ce}", upload: true, title: "Upload files into the terminal's folder" },
   { label: "Esc", data: "\x1b" },
   { label: "Tab", data: "\t" },
   { label: "\u21e7Tab", data: "\x1b[Z", title: "Shift+Tab" },
@@ -896,6 +897,20 @@ const KEYS = [
   { label: "A+", font: 1, dim: true, title: "Bigger text on this device" },
 ];
 
+function pickAndUpload() {
+  if (!state.cwd) { toast("The terminal has not reported its folder yet.", "warning"); return; }
+  const target = state.cwd;
+  const input = el("input", { type: "file", multiple: true, hidden: true });
+  input.addEventListener("change", () => {
+    const files = Array.from(input.files || []);
+    input.remove();
+    uploadDropped(files.map((file) => ({ file, relpath: "" })), target);
+  });
+  input.addEventListener("cancel", () => input.remove());
+  document.body.append(input);
+  input.click();
+}
+
 function buildKeybar() {
   // The compact layout follows narrow screens and every touch device, so a
   // phone keeps it even with the browser's "Desktop site" switched on.
@@ -908,6 +923,7 @@ function buildKeybar() {
   document.body.classList.add("is-touch");
 
   const press = (key) => {
+    if (key.upload) return;   // opened on click: see below
     if (key.font) { changeFontSize(key.font); return; }
     if (key.modifier) { setModifier(key.modifier, !armed[key.modifier]); return; }
     if (!terminal) return;
@@ -938,7 +954,12 @@ function buildKeybar() {
       if (key.repeat) delay = setTimeout(() => { timer = setInterval(() => press(key), 70); }, 380);
     });
     ["pointerup", "pointercancel", "pointerleave"].forEach((type) => button.addEventListener(type, stop));
-    button.addEventListener("click", (event) => event.preventDefault());
+    button.addEventListener("click", (event) => {
+      event.preventDefault();
+      // The phone's own drop: pick files, they go where a drop on the
+      // terminal sends them. A file picker needs a click, not a pointerdown.
+      if (key.upload) pickAndUpload();
+    });
     return button;
   }));
   applyComposeBox();
