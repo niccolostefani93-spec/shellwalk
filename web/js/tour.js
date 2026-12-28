@@ -80,7 +80,8 @@ const STEPS = [
     target: "#panel",
     title: "Drag and drop",
     text: "Drop files or folders from your computer onto the terminal or the panel to "
-      + "upload them here. Drag one out of the panel onto your desktop to download it.",
+      + "upload them here. Drag one onto another folder or a path segment to move it there, "
+      + "or out of the panel onto your desktop to download it.",
     only: "desktop",
   },
   {

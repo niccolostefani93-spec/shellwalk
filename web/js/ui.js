@@ -19,13 +19,33 @@ export function el(tag, props = {}, children = []) {
   return node;
 }
 
-export function toast(message, level = "info", ms = 4200) {
-  const node = el("div", { class: "toast", "data-level": level, text: message });
-  toastHost.append(node);
-  setTimeout(() => {
+export function toast(message, level = "info", ms = 4200, action = null) {
+  let removed = false;
+  let acted = false;
+  const node = el("div", { class: "toast", "data-level": level });
+  const remove = () => {
+    if (removed) return;
+    removed = true;
     node.style.opacity = "0";
     setTimeout(() => node.remove(), 200);
-  }, ms);
+  };
+  node.append(el("span", { class: "toast-text", text: message }));
+  if (action && action.label && typeof action.run === "function") {
+    node.append(el("button", {
+      type: "button",
+      class: "toast-action",
+      text: action.label,
+      onClick: () => {
+        if (acted) return;
+        acted = true;
+        clearTimeout(timer);
+        remove();
+        action.run();
+      },
+    }));
+  }
+  toastHost.append(node);
+  const timer = setTimeout(remove, ms);
 }
 
 // --------------------------------------------------------------- clipboard
@@ -361,6 +381,34 @@ export function confirm({ title, message, confirmLabel = "Confirm", danger = tru
         }),
       ]),
       onClose: () => { if (!settled) { settled = true; resolve(false); } },
+    });
+  });
+}
+
+export function choose({ title, message, options = [] }) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (value) => {
+      if (settled) return;
+      settled = true;
+      dismissSheet();
+      resolve(value);
+    };
+    const btnClass = (style) => {
+      if (style === "danger") return "btn btn--danger";
+      if (style === "primary") return "btn btn--primary";
+      return "btn";
+    };
+    sheet({
+      title,
+      narrow: true,
+      body: sheetBody([el("p", { text: message, style: "margin:0;color:var(--ink-dim);white-space:pre-line" })]),
+      footer: sheetFoot(options.map((opt) => el("button", {
+        class: btnClass(opt.style),
+        text: opt.label,
+        onClick: () => finish(opt.value),
+      }))),
+      onClose: () => { if (!settled) { settled = true; resolve(null); } },
     });
   });
 }

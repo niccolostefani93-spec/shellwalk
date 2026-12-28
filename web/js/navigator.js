@@ -356,7 +356,7 @@ export class Navigator {
           }
           // Dragging an unselected entry drags just that one.
           this.clearSelection();
-          this.setEntryDrag(event, entry);
+          this.setEntryDrag(event, entry, true);
           node.classList.add("is-dragging");
         });
         node.addEventListener("dragend", () => {
@@ -384,26 +384,27 @@ export class Navigator {
   }
 
   /** What one dragged file or folder carries. */
-  setEntryDrag(event, entry) {
+  setEntryDrag(event, entry, movable = false) {
     const url = this.downloadUrl(entry);
     const name = entry.dir ? `${entry.name}.zip` : entry.name;
     const type = entry.dir ? "application/zip" : "application/octet-stream";
-    event.dataTransfer.effectAllowed = "copy";
+    event.dataTransfer.effectAllowed = movable ? "copyMove" : "copy";
     event.dataTransfer.setData("DownloadURL", `${type}:${name}:${url}`);
     event.dataTransfer.setData("text/uri-list", url);
     event.dataTransfer.setData("text/plain", url);
-    // Read back by app.js when the entry is dropped on the terminal.
+    // Read back by app.js when the entry is dropped on the terminal or a folder.
     event.dataTransfer.setData("application/x-shellwalk-path", entry.path);
+    if (movable) event.dataTransfer.setData("application/x-shellwalk-move", "1");
   }
 
   /**
    * Drag a selection. Out of the browser it downloads as one zip (Chromium's
    * DownloadURL carries a single file per drag); onto the terminal it types
-   * every path.
+   * every path; onto a folder it moves them there.
    */
   dragMany(event, group) {
     const transfer = event.dataTransfer;
-    transfer.effectAllowed = "copy";
+    transfer.effectAllowed = "copyMove";
     const url = this.downloadManyUrl ? this.downloadManyUrl(group) : null;
     if (url) {
       const folder = (this.listing.path.split("/").filter(Boolean).pop()) || "root";
@@ -412,6 +413,7 @@ export class Navigator {
       transfer.setData("text/plain", url);
     }
     transfer.setData("application/x-shellwalk-paths", JSON.stringify(group.map((entry) => entry.path)));
+    transfer.setData("application/x-shellwalk-move", "1");
     for (const node of this.grid.querySelectorAll(".entry.is-selected")) node.classList.add("is-dragging");
 
     // A small "N items" badge instead of the browser's picture of one row.

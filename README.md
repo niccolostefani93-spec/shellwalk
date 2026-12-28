@@ -24,8 +24,9 @@ of the folder you are in.
   ![Click a folder icon in the panel and the shell runs the cd by itself; click a part of the path to go back](docs/folder-navigation.gif)
 
 - **Move files with drag and drop.** Drag a file from the panel onto your
-  desktop to download it. Drop files from your computer onto the panel or the
-  terminal to upload them into the folder you are in. No `scp`, no second program.
+  desktop to download it, or onto another folder or path segment to move it on
+  the server. Drop files from your computer onto the panel or the terminal to
+  upload them into the folder you are in. No `scp`, no second program.
 
   ![A picture dragged from a Windows folder into Shellwalk lands on the Linux server; a file dragged out of Shellwalk lands in the Windows folder](docs/drag-and-drop.gif)
 

@@ -937,6 +937,9 @@ button.row:hover { background: var(--raised); }
   pointer-events: none;
 }
 .toast {
+  display: flex;
+  align-items: center;
+  gap: 10px;
   padding: 9px 12px;
   background: var(--raised);
   border: 1px solid var(--rule);
@@ -946,6 +949,20 @@ button.row:hover { background: var(--raised); }
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
   animation: slide var(--speed) ease-out;
 }
+.toast-text { flex: 1 1 auto; }
+.toast-action {
+  flex: 0 0 auto;
+  pointer-events: auto;
+  padding: 3px 8px;
+  border: 1px solid var(--rule);
+  border-radius: 2px;
+  background: var(--panel);
+  color: var(--amber);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+.toast-action:hover { border-color: var(--amber); }
 @keyframes slide { from { opacity: 0; transform: translateX(10px); } }
 .toast[data-level="error"] { border-left-color: var(--danger); color: var(--danger); }
 .toast[data-level="warning"] { border-left-color: var(--warn); color: var(--warn); }
@@ -993,7 +1010,8 @@ button.row:hover { background: var(--raised); }
 }
 .entry.is-dragging { opacity: .45; }
 .entry.is-drop-target,
-.crumb button.is-drop-target {
+.crumb button.is-drop-target,
+.shelltab.is-drop-target {
   outline: 2px solid var(--amber);
   outline-offset: -2px;
   position: relative;

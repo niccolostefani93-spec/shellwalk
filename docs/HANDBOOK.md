@@ -194,6 +194,15 @@ the browser, onto the desktop or into a folder, to download it; a folder
 arrives as `name.zip`. Drop it on the terminal instead and its path is typed
 at the prompt, quoted and not run, as desktop terminals do.
 
+**Moving inside the panel.** Drag an entry or a selection onto another folder
+in the panel, a breadcrumb segment, or another tab to move it there on the
+server; hold **Ctrl** (**Option** on a Mac) to copy instead. You can also drop
+files from your computer onto a tab to upload them into that tab's folder
+without switching tabs. When a name already exists, choose **Skip**, **Keep
+both** (`name (1).ext`), or **Replace** (files and symlinks only). A move
+offers **Undo** in the confirmation toast for items that were not replaced.
+Symlinks are moved or copied as links, leaving their targets untouched.
+
 Dragging out of the browser relies on `DownloadURL`, which Chromium browsers
 (Chrome, Edge, Brave) understand and Firefox and Safari do not; there, use
 the right-click **Download** item. Folder zips are built while they download

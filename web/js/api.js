@@ -107,6 +107,9 @@ export const api = {
     request("POST", "/api/services/config", { category, id, values }),
   serviceModels: (category, id, base_url) =>
     request("POST", "/api/services/models", { category, id, base_url }),
+  move: (paths, target, options = {}) =>
+    request("POST", "/api/move", { paths, target, ...options }),
+  undoMove: (items) => request("POST", "/api/move/undo", { items }),
   upload: (cwd, file) => {
     const form = new FormData();
     form.append("cwd", cwd);

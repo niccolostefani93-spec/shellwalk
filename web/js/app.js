@@ -9,7 +9,7 @@ import { startTour, seenInThisBrowser } from "./tour.js";
 import { noteCommandUse, openCommandPalette } from "./palette.js";
 import { askModel, commandForm, openSettings, pickFolder, promptText,
          savedCommands, scriptCodeUpload, scriptForm, tagButton } from "./modals.js";
-import { clipboardImageAvailability, confirm, contextMenu, copyToClipboard, dismissSheet, el,
+import { choose, clipboardImageAvailability, confirm, contextMenu, copyToClipboard, dismissSheet, el,
          readClipboardImage, readFromClipboard, selectTextSheet, sheet, sheetBody, sheetFoot, toast } from "./ui.js";
 
 const dom = {
@@ -391,6 +391,7 @@ function renderTabBar() {
       class: `shelltab${tab.id === activeTabId ? " is-active" : ""}`,
       role: "tab",
       "aria-selected": String(tab.id === activeTabId),
+      "data-tab-id": tab.id,
       title: tab.title,
       onClick: (event) => {
         if (event.target.closest(".tab-close")) return;
@@ -557,6 +558,88 @@ async function menuWithClipboard(event, options) {
   contextMenu(event, options);
 }
 
+async function transferEntries(paths, target, mode = "move") {
+  let first;
+  try {
+    first = await api.move(paths, target, { mode });
+  } catch (error) {
+    toast(`Could not ${mode}: ${error.message}`, "error");
+    return;
+  }
+  askControl({ type: "touched" });
+
+  const moved = [...first.moved];
+  const failed = first.failed.filter((item) => item.code !== "exists");
+  const conflicts = first.failed.filter((item) => item.code === "exists");
+  let skipped = 0;
+
+  if (conflicts.length) {
+    const message = conflicts.length === 1
+      ? `“${conflicts[0].name}” already exists in ${target}.`
+      : `${conflicts.length} items already exist in ${target}.`;
+    const options = [{ label: "Skip", value: "skip" }];
+    if (conflicts.every((item) => item.replaceable)) {
+      options.push({ label: "Replace", value: "replace", style: "danger" });
+    }
+    options.push({ label: "Keep both", value: "rename", style: "primary" });
+    const choice = await choose({ title: "Already there", message, options });
+    if (!choice || choice === "skip") {
+      skipped = conflicts.length;
+    } else {
+      try {
+        const second = await api.move(
+          conflicts.map((item) => item.path), target, { mode, on_conflict: choice });
+        askControl({ type: "touched" });
+        moved.push(...second.moved);
+        failed.push(...second.failed);
+      } catch (error) {
+        // What the first call moved still gets its toast and Undo below.
+        failed.push(...conflicts.map((item) => ({ ...item, error: error.message })));
+      }
+    }
+  }
+
+  if (!moved.length && !failed.length) {
+    if (skipped) toast(`Skipped ${skipped}.`, "info");
+    return;
+  }
+
+  const undoable = mode === "move"
+    ? moved.filter((item) => !item.replaced).map((item) => ({ from: item.from, path: item.path }))
+    : [];
+  const undoAction = undoable.length ? {
+    label: "Undo",
+    run: async () => {
+      try {
+        const res = await api.undoMove(undoable);
+        askControl({ type: "touched" });
+        if (!res.failed.length) {
+          toast("Move undone.", "success");
+        } else {
+          toast(`${res.moved.length} undone, ${res.failed.length} failed: ${res.failed[0].error}`,
+                "error", 6000);
+        }
+      } catch (error) {
+        toast(`Could not undo: ${error.message}`, "error");
+      }
+    },
+  } : null;
+
+  if (!failed.length) {
+    const verb = mode === "copy" ? "Copied" : "Moved";
+    const skipNote = skipped ? ` Skipped ${skipped}.` : "";
+    const message = moved.length === 1
+      ? `${verb} ${moved[0].name} to ${target}.${skipNote}`
+      : `${verb} ${moved.length} items to ${target}.${skipNote}`;
+    toast(message, "success", undoAction ? 10000 : 4200, undoAction);
+  } else {
+    const verb = mode === "copy" ? "copied" : "moved";
+    const skipNote = skipped ? `, ${skipped} skipped` : "";
+    toast(`${moved.length} ${verb}${skipNote}, ${failed.length} failed: ${failed[0].error}`,
+          "error", undoAction ? 10000 : 6000, undoAction);
+  }
+}
+
 function wireDragAndDrop() {
   const overlay = el("div", { class: "drop-overlay" }, [el("div", { class: "drop-label" })]);
   document.body.append(overlay);
@@ -564,40 +647,30 @@ function wireDragAndDrop() {
   let depth = 0;
   let marked = null;
 
+  const isMac = /Mac|iPhone|iPad|iPod/i.test(window.navigator.platform || window.navigator.userAgent || "");
+  const isCopyModifier = (event) => (isMac ? event.altKey : event.ctrlKey);
   const isFileDrag = (event) => Array.from(event.dataTransfer?.types || []).includes("Files");
   const PATH_TYPE = "application/x-shellwalk-path";
   const PATHS_TYPE = "application/x-shellwalk-paths";  // a multiple selection, JSON
+  const MOVE_TYPE = "application/x-shellwalk-move";
   const isPathDrag = (event) => {
     const types = Array.from(event.dataTransfer?.types || []);
     return types.includes(PATH_TYPE) || types.includes(PATHS_TYPE);
   };
+  const isMoveDrag = (event) => Array.from(event.dataTransfer?.types || []).includes(MOVE_TYPE);
   const overTerminal = (event) => event.target instanceof Node && dom.terminalWrap.contains(event.target);
-
-  // An entry from the folder panel dropped on the terminal types its path at
-  // the prompt (quoted, not run), as desktop terminals do. Anywhere else on
-  // the page it does nothing; outside the browser it downloads (navigator.js).
-  document.addEventListener("dragover", (event) => {
-    if (!isPathDrag(event)) return;
-    if (overTerminal(event)) {
-      event.preventDefault();
-      event.dataTransfer.dropEffect = "copy";
-    } else {
-      event.dataTransfer.dropEffect = "none";
-    }
-  });
-  document.addEventListener("drop", (event) => {
-    if (!isPathDrag(event)) return;
-    event.preventDefault();
-    if (!overTerminal(event) || !terminal) return;
-    let paths = [];
-    try { paths = JSON.parse(event.dataTransfer.getData(PATHS_TYPE) || "[]"); } catch { /* none */ }
-    if (!paths.length) paths = [event.dataTransfer.getData(PATH_TYPE)].filter(Boolean);
-    if (paths.length) terminal.sendInput(`${paths.map(shellQuote).join(" ")} `);
-    terminal.focus();
-  });
   const folderUnder = (event) => {
-    const node = event.target instanceof Element ? event.target.closest("[data-drop-dir]") : null;
-    return node && (dom.panel.contains(node) || dom.crumbs.contains(node)) ? node : null;
+    if (!(event.target instanceof Element)) return null;
+    const tabPill = event.target.closest(".shelltab[data-tab-id]");
+    if (tabPill && dom.tabbar.contains(tabPill)) {
+      const tab = tabs.find((entry) => entry.id === tabPill.dataset.tabId);
+      return tab && tab.cwd ? { node: tabPill, dir: tab.cwd } : null;
+    }
+    const node = event.target.closest("[data-drop-dir]");
+    if (node && (dom.panel.contains(node) || dom.crumbs.contains(node))) {
+      return { node, dir: node.dataset.dropDir };
+    }
+    return null;
   };
   const mark = (node) => {
     if (marked === node) return;
@@ -605,6 +678,57 @@ function wireDragAndDrop() {
     marked = node;
     if (marked) marked.classList.add("is-drop-target");
   };
+  const canMoveTo = (found) =>
+    !!(found && !found.node.classList.contains("is-dragging") && found.dir !== state.cwd);
+  const readDraggedPaths = (dataTransfer) => {
+    let paths = [];
+    try { paths = JSON.parse(dataTransfer.getData(PATHS_TYPE) || "[]"); } catch { /* none */ }
+    if (!paths.length) paths = [dataTransfer.getData(PATH_TYPE)].filter(Boolean);
+    return paths;
+  };
+
+  // An entry from the folder panel dropped on the terminal types its path at
+  // the prompt (quoted, not run), as desktop terminals do. Dropped on another
+  // folder, a breadcrumb segment or a tab pill it moves (or copies, with
+  // Ctrl / Option) there on the server. Outside the browser it downloads.
+  document.addEventListener("dragover", (event) => {
+    if (!isPathDrag(event)) return;
+    if (overTerminal(event)) {
+      event.preventDefault();
+      event.dataTransfer.dropEffect = "copy";
+      mark(null);
+      return;
+    }
+    const found = isMoveDrag(event) ? folderUnder(event) : null;
+    if (canMoveTo(found)) {
+      event.preventDefault();
+      event.dataTransfer.dropEffect = isCopyModifier(event) ? "copy" : "move";
+      mark(found.node);
+    } else {
+      event.dataTransfer.dropEffect = "none";
+      mark(null);
+    }
+  });
+  document.addEventListener("drop", async (event) => {
+    if (!isPathDrag(event)) return;
+    event.preventDefault();
+    const paths = readDraggedPaths(event.dataTransfer);
+    const onTerm = overTerminal(event);
+    const movable = isMoveDrag(event);
+    const mode = isCopyModifier(event) ? "copy" : "move";
+    const found = folderUnder(event);
+    const target = canMoveTo(found) ? found.dir : null;
+    mark(null);
+    if (onTerm) {
+      if (!terminal) return;
+      if (paths.length) terminal.sendInput(`${paths.map(shellQuote).join(" ")} `);
+      terminal.focus();
+      return;
+    }
+    if (!movable || !target || !paths.length) return;
+    await transferEntries(paths, target, mode);
+  });
+  document.addEventListener("dragend", () => mark(null));
   const hide = () => {
     depth = 0;
     overlay.classList.remove("is-visible");
@@ -625,15 +749,15 @@ function wireDragAndDrop() {
     if (!isFileDrag(event)) return;
     event.preventDefault();               // without this the browser opens the file
     event.dataTransfer.dropEffect = "copy";
-    const folder = folderUnder(event);
-    mark(folder);
-    label.textContent = `Drop to upload to ${folder ? folder.dataset.dropDir : (state.cwd || "the current folder")}`;
+    const found = folderUnder(event);
+    mark(found ? found.node : null);
+    label.textContent = `Drop to upload to ${found ? found.dir : (state.cwd || "the current folder")}`;
   });
   document.addEventListener("drop", async (event) => {
     if (!isFileDrag(event)) return;
     event.preventDefault();
-    const folder = folderUnder(event);
-    const target = folder ? folder.dataset.dropDir : state.cwd;
+    const found = folderUnder(event);
+    const target = found ? found.dir : state.cwd;
     hide();
     if (!target) { toast("The current folder is not known yet.", "warning"); return; }
     let items;

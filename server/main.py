@@ -6,6 +6,8 @@ import json
 import mimetypes
 import os
 import re
+import shutil
+import stat
 import tempfile
 import time
 import uuid
@@ -654,6 +656,47 @@ async def api_download_many(dir: str, name: list[str] = Query(...)) -> Response:
         headers={"Content-Disposition": _attachment(zip_name)})
 
 
+def _is_real_dir(path: Path) -> bool:
+    """True for an actual directory, false for symlinks (even to directories)."""
+    return path.is_dir() and not path.is_symlink()
+
+
+def _free_name(directory: Path, name: str, *, is_dir: bool = False) -> Path:
+    """Return a non-existing path in `directory`, numbering collisions.
+
+    For files and symlinks, inserts ' (1)' before the extension. For a real
+    folder, appends ' (1)' to the whole name.
+    """
+    candidate = directory / name
+    counter = 1
+    while os.path.lexists(candidate):
+        if is_dir:
+            candidate = directory / f"{name} ({counter})"
+        else:
+            candidate = directory / f"{Path(name).stem} ({counter}){Path(name).suffix}"
+        counter += 1
+    return candidate
+
+
+def _copy_entry(source: Path, destination: Path, is_dir: bool) -> None:
+    if is_dir:
+        shutil.copytree(str(source), str(destination), symlinks=True)
+    else:
+        shutil.copy2(str(source), str(destination), follow_symlinks=False)
+
+
+def _remove_partial(path: Path) -> None:
+    try:
+        if not os.path.lexists(path):
+            return
+        if _is_real_dir(path):
+            shutil.rmtree(path, ignore_errors=True)
+        else:
+            os.unlink(path)
+    except OSError:
+        pass
+
+
 @app.post("/api/upload")
 async def api_upload(cwd: str = Form(...), file: UploadFile = File(...),
                      relpath: str = Form("")) -> dict[str, Any]:
@@ -681,15 +724,203 @@ async def api_upload(cwd: str = Form(...), file: UploadFile = File(...),
             # A symlinked folder inside the drop must not lead outside cwd.
             if not destination_dir.resolve().is_relative_to(_resolve(cwd)):
                 raise HTTPException(400, "Invalid folder path in the upload.")
-    destination = destination_dir / name
-    counter = 1
-    while destination.exists():
-        destination = destination_dir / f"{Path(name).stem} ({counter}){Path(name).suffix}"
-        counter += 1
+    destination = _free_name(destination_dir, name)
     with destination.open("wb") as handle:
         while chunk := await file.read(1 << 20):
             handle.write(chunk)
     return {"ok": True, "path": str(destination), "name": destination.name}
+
+
+def _move_entries(raw_paths: list[str], destination_dir: Path,
+                  mode: str = "move", on_conflict: str = "fail") -> dict[str, Any]:
+    moved: list[dict[str, Any]] = []
+    failed: list[dict[str, Any]] = []
+    for raw_path in raw_paths:
+        parent_str, name = os.path.split(raw_path.rstrip("/"))
+        if name in ("", ".", ".."):
+            failed.append({"path": raw_path, "name": name, "code": "error",
+                           "error": "Invalid file name."})
+            continue
+        try:
+            parent = Path(parent_str).resolve(strict=True)
+        except (OSError, RuntimeError):
+            failed.append({"path": raw_path, "name": name, "code": "error",
+                           "error": "No such file."})
+            continue
+        source = parent / name
+        try:
+            st = os.lstat(source)
+        except OSError:
+            failed.append({"path": raw_path, "name": name, "code": "error",
+                           "error": "No such file."})
+            continue
+        is_link = stat.S_ISLNK(st.st_mode)
+        is_dir = stat.S_ISDIR(st.st_mode)
+        is_reg = stat.S_ISREG(st.st_mode)
+        same_folder = parent == destination_dir
+        if mode == "move" and same_folder:
+            failed.append({"path": raw_path, "name": name, "code": "error",
+                           "error": "Already in that folder."})
+            continue
+        if mode == "copy" and not (is_reg or is_dir or is_link):
+            failed.append({"path": raw_path, "name": name, "code": "error",
+                           "error": "Not a regular file."})
+            continue
+        if is_dir:
+            real_source = source.resolve(strict=False)
+            if destination_dir == real_source or destination_dir.is_relative_to(real_source):
+                verb = "copied" if mode == "copy" else "moved"
+                failed.append({"path": raw_path, "name": name, "code": "error",
+                               "error": f"A folder cannot be {verb} into itself."})
+                continue
+        destination = destination_dir / name
+        backup: Path | None = None
+        replaced = False
+        if os.path.lexists(destination):
+            dest_is_dir = _is_real_dir(destination)
+            if on_conflict == "fail":
+                replaceable = (not same_folder) and (not is_dir) and (not dest_is_dir)
+                failed.append({"path": raw_path, "name": name, "code": "exists",
+                               "replaceable": replaceable,
+                               "error": f"{name} already exists there."})
+                continue
+            if on_conflict == "rename":
+                destination = _free_name(destination_dir, name, is_dir=is_dir)
+            elif on_conflict == "replace":
+                if same_folder:
+                    failed.append({"path": raw_path, "name": name, "code": "error",
+                                   "error": "Already in that folder."})
+                    continue
+                if is_dir or dest_is_dir:
+                    failed.append({"path": raw_path, "name": name, "code": "error",
+                                   "error": "A folder cannot be replaced."})
+                    continue
+                backup = destination_dir / f".shellwalk-replace-{uuid.uuid4().hex}-{name}"
+                try:
+                    os.rename(destination, backup)
+                except OSError as exc:
+                    failed.append({"path": raw_path, "name": name, "code": "error",
+                                   "error": str(exc)})
+                    continue
+        try:
+            if mode == "copy":
+                _copy_entry(source, destination, is_dir)
+            else:
+                shutil.move(str(source), str(destination))
+        except Exception as exc:
+            if mode == "copy" or backup is not None:
+                _remove_partial(destination)
+            if backup is not None:
+                try:
+                    os.rename(backup, destination)
+                except OSError:
+                    pass
+            failed.append({"path": raw_path, "name": name, "code": "error", "error": str(exc)})
+            continue
+        if backup is not None:
+            try:
+                os.unlink(backup)
+            except OSError:
+                pass
+            replaced = True
+        moved.append({
+            "from": raw_path,
+            "path": str(destination),
+            "name": destination.name,
+            "replaced": replaced,
+        })
+    return {"ok": not failed, "moved": moved, "failed": failed}
+
+
+def _undo_move_entries(items: list[dict[str, str]]) -> dict[str, Any]:
+    moved: list[dict[str, Any]] = []
+    failed: list[dict[str, Any]] = []
+    for item in reversed(items):
+        src_raw = item["path"]
+        dst_raw = item["from"]
+        src_parent_str, src_name = os.path.split(src_raw.rstrip("/"))
+        dst_parent_str, dst_name = os.path.split(dst_raw.rstrip("/"))
+        if src_name in ("", ".", "..") or dst_name in ("", ".", ".."):
+            failed.append({"path": src_raw, "name": src_name, "code": "error",
+                           "error": "Invalid file name."})
+            continue
+        try:
+            src_parent = Path(src_parent_str).resolve(strict=True)
+        except (OSError, RuntimeError):
+            failed.append({"path": src_raw, "name": src_name, "code": "error",
+                           "error": "No such file."})
+            continue
+        source = src_parent / src_name
+        if not os.path.lexists(source):
+            failed.append({"path": src_raw, "name": src_name, "code": "error",
+                           "error": "No such file."})
+            continue
+        try:
+            dst_parent = Path(dst_parent_str).resolve(strict=True)
+        except (OSError, RuntimeError):
+            failed.append({"path": src_raw, "name": src_name, "code": "error",
+                           "error": "The original folder no longer exists."})
+            continue
+        if not dst_parent.is_dir():
+            failed.append({"path": src_raw, "name": src_name, "code": "error",
+                           "error": "The original folder no longer exists."})
+            continue
+        destination = dst_parent / dst_name
+        if os.path.lexists(destination):
+            failed.append({"path": src_raw, "name": dst_name, "code": "exists",
+                           "replaceable": False,
+                           "error": f"{dst_name} already exists there."})
+            continue
+        try:
+            shutil.move(str(source), str(destination))
+        except (OSError, shutil.Error) as exc:
+            failed.append({"path": src_raw, "name": src_name, "code": "error", "error": str(exc)})
+            continue
+        moved.append({
+            "from": src_raw,
+            "path": str(destination),
+            "name": dst_name,
+            "replaced": False,
+        })
+    return {"ok": not failed, "moved": moved, "failed": failed}
+
+
+@app.post("/api/move")
+async def api_move(payload: dict[str, Any]) -> dict[str, Any]:
+    """Move or copy files or folders into `target`."""
+    raw_paths = payload.get("paths")
+    target = payload.get("target")
+    mode = payload.get("mode", "move")
+    on_conflict = payload.get("on_conflict", "fail")
+    if mode not in ("move", "copy"):
+        raise HTTPException(400, "mode must be 'move' or 'copy'.")
+    if on_conflict not in ("fail", "rename", "replace"):
+        raise HTTPException(400, "on_conflict must be 'fail', 'rename', or 'replace'.")
+    if (not isinstance(raw_paths, list) or not raw_paths
+            or not all(isinstance(p, str) and p and "\0" not in p and os.path.isabs(p)
+                       for p in raw_paths)):
+        raise HTTPException(400, "paths must be a non-empty list of absolute paths.")
+    if not isinstance(target, str) or not target or "\0" in target:
+        raise HTTPException(400, "target must be a non-empty path string.")
+    destination_dir = _resolve(target)
+    if not destination_dir.is_dir():
+        raise HTTPException(400, "Move target is not a directory.")
+    return await asyncio.to_thread(_move_entries, raw_paths, destination_dir, mode, on_conflict)
+
+
+@app.post("/api/move/undo")
+async def api_move_undo(payload: dict[str, Any]) -> dict[str, Any]:
+    """Move previously moved items back to their original paths."""
+    items = payload.get("items")
+    if (not isinstance(items, list) or not items
+            or not all(isinstance(item, dict)
+                       and isinstance(item.get("from"), str) and item["from"]
+                       and "\0" not in item["from"] and os.path.isabs(item["from"])
+                       and isinstance(item.get("path"), str) and item["path"]
+                       and "\0" not in item["path"] and os.path.isabs(item["path"])
+                       for item in items)):
+        raise HTTPException(400, "items must be a non-empty list of {from, path} absolute paths.")
+    return await asyncio.to_thread(_undo_move_entries, items)
 
 
 # ----------------------------------------------------------------- favorites
