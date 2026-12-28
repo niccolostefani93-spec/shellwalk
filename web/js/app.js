@@ -7,6 +7,7 @@ import { Navigator } from "./navigator.js";
 import { TerminalSurface } from "./terminal.js";
 import { startTour, seenInThisBrowser } from "./tour.js";
 import { noteCommandUse, openCommandPalette } from "./palette.js";
+import { enableLongPress } from "./longpress.js";
 import { askModel, commandForm, openSettings, pickFolder, promptText,
          savedCommands, scriptCodeUpload, scriptForm, tagButton } from "./modals.js";
 import { choose, clipboardImageAvailability, confirm, contextMenu, copyToClipboard, dismissSheet, el,
@@ -2067,7 +2068,7 @@ function renderFavorites() {
   if (!state.favorites.length) {
     dom.entries.replaceChildren(el("div", { class: "empty" }, [
       el("b", { text: "No favourites yet." }),
-      el("span", { text: " Right-click the folder panel, or use the star, to save where you are." }),
+      el("span", { text: " Right-click (or long-press) the folder panel, or use the star, to save where you are." }),
     ]));
     return;
   }
@@ -2225,6 +2226,7 @@ async function main() {
   renderTopbar();
   wireChrome();
   wireContextMenus();
+  enableLongPress();
   buildKeybar();
   wireComposer();
   followViewport();

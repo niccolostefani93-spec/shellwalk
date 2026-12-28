@@ -241,6 +241,9 @@ keeps going. The drag is turned into mouse-wheel events on the terminal, so in
 vim, less or a full-screen program it does what the wheel does there. A tap
 still opens the keyboard.
 
+A long press of half a second opens the same menu as a right-click, on iPhone
+and iPad too.
+
 Touch screens get a key bar at the bottom with what a phone keyboard lacks:
 Esc, Tab, Shift+Tab, sticky **Ctrl** and **Alt** (tap, then a key; tap both
 for Ctrl+Alt; they also modify the arrows, so Ctrl then → jumps a word),

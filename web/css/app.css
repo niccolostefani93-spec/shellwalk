@@ -575,6 +575,10 @@ button.crumb-sep:hover::before { border-color: var(--cyan); }
   z-index: 60;
   min-width: 214px;
   max-width: 300px;
+  max-height: calc(100vh - 16px);
+  max-height: calc(100dvh - 16px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   background: var(--raised);
   border: 1px solid var(--rule);
   border-radius: 2px;
@@ -1137,6 +1141,20 @@ body.compact .tabbar { padding-top: 3px; padding-bottom: 3px; }
 body.compact .term-host { inset: 4px 0 0 6px; }
 /* The page handles vertical drags itself (see enableTouchScroll). */
 body.is-touch .term-host { touch-action: none; }
+
+@media (any-pointer: coarse) {
+  .entry, .crumbs button, .shelltab, .chip, .panel-bar, .term-host {
+    -webkit-touch-callout: none;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+}
+@media (pointer: coarse) {
+  .menu-item {
+    min-height: 40px;
+    align-items: center;
+  }
+}
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
